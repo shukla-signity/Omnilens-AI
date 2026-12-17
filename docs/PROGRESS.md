@@ -24,4 +24,4 @@
 - None yet.
 
 ## Later (ideas, not in the current phase)
-- None yet.
+- **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.

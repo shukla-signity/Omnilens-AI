@@ -56,6 +56,27 @@ flowchart LR
 - **Checkpoint:** a table showing the eval scores for dense → hybrid → hybrid + rerank.
 - **Resume:** "Hybrid BM25 + vector retrieval with cross-encoder reranking; recall@5 improved from X to Y" (measured).
 
+### Reranker design notes (pre-research, not a decision)
+Written during P0 so P3 can start from them. The model gets chosen by ADR in P3, after the golden eval set exists.
+
+- **Pattern (retrieve-then-rerank):** hybrid search returns the top ~50 candidates → a cross-encoder scores each `(query, chunk)` pair → the top 5–8 go to the LLM.
+- **Why it ranks better:** a *bi-encoder* (what P1 uses) embeds the query and each chunk separately, so each chunk is squeezed into one vector before the question is known. A *cross-encoder* reads `[query] [SEP] [chunk]` together with full attention between every query token and every chunk token. It picks up negation, exact phrasing, and whether a chunk *answers* the question or only mentions the topic.
+- **Why it's only a second stage:** nothing can be precomputed, so each query needs one forward pass per candidate. That's far too slow over the whole corpus but fine over 50 candidates.
+- **Limits to remember:**
+  - It can't fix recall: a chunk missing from the top-N stays missing. That's why hybrid search comes first.
+  - Latency grows with N and with model size. Check the latency budget on a laptop CPU.
+  - The input limit is usually ~512 tokens, so long chunks get cut off. This interacts with chunk size.
+  - Scores aren't calibrated across queries. Tune any "relevant enough" threshold on the eval set.
+  - API rerankers send document text off the laptop and have free-tier rate limits.
+- **Candidates to compare:**
+  | Candidate | Type | Notes |
+  |---|---|---|
+  | `cross-encoder/ms-marco-MiniLM-L-6-v2` | local, ~22M params | Fast on CPU, English only, a good first baseline |
+  | `BAAI/bge-reranker-base` / `bge-reranker-v2-m3` | local, ~278M / ~568M | Stronger and multilingual, noticeably slower on CPU |
+  | Cohere Rerank / Jina Reranker | hosted API | No local compute; trial-key rate limits; data leaves the machine |
+  | LLM-as-reranker (Gemini Flash, listwise) | free LLM API | Useful baseline; costs tokens and is slower; teaches the trade-off |
+- **What to measure:** recall@k, MRR and nDCG@5 for dense → hybrid → hybrid + rerank; p50/p95 rerank latency on the laptop CPU for N ∈ {20, 50, 100}; tokens sent to the LLM before and after. Record everything in `docs/learning/phase-3.md`. No assumed numbers.
+
 ## P4: LLMOps & guardrails
 - **Goal:** see inside every request and catch bad answers automatically.
 - **Why now:** from here on, every phase should be measurable and debuggable. *(Moved earlier than in the original brief on purpose.)*

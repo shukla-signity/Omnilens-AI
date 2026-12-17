@@ -12,6 +12,7 @@ flowchart TB
   Worker --> PG
   Worker --> Neo[(Neo4j<br/>knowledge graph)]
   API --> Neo
+  API --> RR[Reranker<br/>cross-encoder, top-50 to top-k]
   API --> Agents[Agent orchestrator<br/>planner, SQL analyst, researcher, action]
   Agents --> PG
   Agents --> Neo
@@ -32,6 +33,7 @@ flowchart TB
 | **API service** | P0 | Handles requests, retrieval, prompting, streaming | One place for business logic, auth and LLM calls. Keeps API keys off the browser. |
 | **Postgres + pgvector** | P0/P1 | Stores documents, chunks, embeddings, keyword index, app data | One database for relational data *and* vectors is simpler than a separate vector DB at this scale. You already know Postgres. |
 | **Redis + worker** | P2 | Runs slow jobs (parsing, VLM, transcription, embedding) in the background | Ingesting a 100-page PDF or a 1-hour video takes minutes. An HTTP request can't wait that long. |
+| **Reranker (cross-encoder)** | P3 | Re-scores the top ~50 hybrid search results against the question and keeps the best few (model is a candidate, chosen by ADR in P3) | Vector search compares precomputed vectors and misses fine details. A cross-encoder reads the question and chunk together, so the chunks the LLM sees are more relevant. |
 | **Neo4j** | P5 | Stores entities and relationships | Multi-hop questions ("who owns tools that depend on X?") are natural graph traversals and awkward as SQL joins over chunks. |
 | **Agent orchestrator** | P6 | Plans multi-step goals and calls tools | Some goals need several steps, data queries and actions, which one prompt can't do reliably. |
 | **Cloud LLMs** | P1 | Generation, VLM, judging | Strong models at zero cost on free tiers. |

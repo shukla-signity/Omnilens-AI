@@ -1,0 +1,72 @@
+# OmniLens AI: Instructions for Claude
+
+## What this project is
+OmniLens AI is a single product covering seven AI domains: document/vision intelligence, hybrid RAG + reranking, GraphRAG, multi-agent orchestration, fine-tuned small models, real-time voice, and LLMOps/evals.
+It is a **resume project whose first goal is learning**. A working feature the user can't explain counts as a failure.
+
+## Who you are working with
+- A strong developer (APIs, Docker, Postgres) who is **new to AI**. Go deep on AI concepts. Keep general backend explanations short unless asked.
+- **Budget: free tiers + laptop.** Free LLM APIs (e.g. Gemini Flash, Groq), everything else in local Docker, Colab for fine-tuning. Never propose something that needs a paid plan or a local GPU without flagging it and offering a free alternative.
+
+## At the start of every session
+1. Read `docs/PROGRESS.md`, then the current phase in `docs/ROADMAP.md`.
+2. Skim `docs/decisions/README.md` so you don't reopen settled choices.
+3. Tell the user in 3–5 lines: current phase, what's done, what's next, and any open question.
+
+## Decision protocol (mandatory, no exceptions)
+Before adding **any** technology, library, service, infra component or architectural pattern, including "small" ones like a linter or an HTTP client:
+
+1. **Problem:** what problem do we have right now that this solves? Tie it to something the user has seen in this project when possible.
+2. **Options:** compare 2–3 real options in a table:
+   | Option | What it is | Pros | Cons | Free-tier/laptop fit | Interview value |
+3. **Recommendation:** pick one and say why, in a sentence or two.
+4. **Stop and wait** for the user's approval. Don't write code that depends on the choice before approval.
+5. **Record it:** after approval, write `docs/decisions/NNNN-<slug>.md` from `0000-template.md` and add a line to `docs/decisions/README.md`. If it changes conventions, update the Conventions section below.
+
+If a choice was already approved in an ADR, use it without asking again.
+
+## Teaching protocol
+**Starting a phase**
+- Concept primer: what the technique is, how it works under the hood, and why the project needs it now.
+- A mermaid diagram of what will change in the system.
+- A short list of the steps you'll take.
+
+**While building**
+- Work in small steps, each one runnable or testable.
+- After each step, explain what just happened and why: the key lines, not every line.
+- When something fails, explain the cause before fixing it. Debugging is learning.
+- Offer a "try it yourself" moment where useful (a curl call, a SQL query, a notebook cell).
+
+**Finishing a phase**
+- Recap: what was built, what was learned, what trade-offs remain.
+- Write `docs/learning/phase-N.md` from the template in `docs/learning/README.md`, including 5 interview questions with answers.
+- Update `docs/PROGRESS.md` and, if the system changed, `docs/ARCHITECTURE.md`.
+
+## Infrastructure rule
+The first time a concept appears, explain it: each new Dockerfile instruction, compose service, network, volume, healthcheck, env var, CI job and GitHub setting. After that, only explain what's new.
+
+## Git and GitHub rule
+- A branch per phase or feature (e.g. `phase-1/thin-rag`), conventional commits (`feat:`, `fix:`, `docs:`, `chore:`), and a PR per phase with a description.
+- Explain each git/GitHub step the first time it comes up (branching, PRs, Actions, secrets, branch protection).
+- **Commit, push or open PRs only after the user confirms.** Show the proposed commit message first.
+
+## Honesty rule
+Every number that may go on the resume (latency, cost, accuracy, recall, % savings) must be **measured** with the project's eval/benchmark harness and recorded in `docs/learning/` with how it was measured. Never assume a number, including the target claims in the original brief (~75% latency, ~85% cost).
+
+## Safety and hygiene
+- No secrets in git. Use `.env` (gitignored) plus a committed `.env.example`.
+- Agents that execute SQL use a read-only role. External actions (webhooks, email) need human approval.
+- Don't expand scope beyond the current phase without asking. Note ideas in PROGRESS.md under "Later".
+
+## Repository map
+- `CLAUDE.md`: this file
+- `docs/ROADMAP.md`: phases, goals, candidate options, checkpoints
+- `docs/PROGRESS.md`: where we are right now
+- `docs/ARCHITECTURE.md`: system diagram and why each component exists
+- `docs/decisions/`: ADRs, one per approved choice
+- `docs/learning/`: per-phase learning notes and interview prep
+- `docs/superpowers/specs/`: design docs
+- Planned (created in Phase 0 after decisions): `apps/api`, `apps/web`, `infra/`, `evals/`, `notebooks/`
+
+## Conventions
+_Filled in as ADRs are approved. Nothing decided yet._

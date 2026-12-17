@@ -1,0 +1,50 @@
+# OmniLens AI: Architecture
+
+This is the **target** system after all phases. Components are added phase by phase, and each one is confirmed through an ADR, so names marked "candidate" can change. Update this file at the end of every phase.
+
+```mermaid
+flowchart TB
+  User((User)) --> Web[Web app<br/>chat, PDF viewer, graph, trust drawer, mic]
+  Web -- HTTP / SSE / WebSocket --> API[API service]
+  API --> PG[(Postgres + pgvector<br/>docs, chunks, vectors, BM25)]
+  API --> Q[[Redis queue]]
+  Q --> Worker[Ingestion worker<br/>parse, VLM, Whisper, embed, extract entities]
+  Worker --> PG
+  Worker --> Neo[(Neo4j<br/>knowledge graph)]
+  API --> Neo
+  API --> Agents[Agent orchestrator<br/>planner, SQL analyst, researcher, action]
+  Agents --> PG
+  Agents --> Neo
+  Agents --> Web2[Web search API]
+  Agents -- after human approval --> Hooks[Slack / GitHub / Email webhooks]
+  API --> LLM[Cloud LLMs<br/>Gemini Flash / Groq]
+  API --> SLM[Local fine-tuned SLM<br/>Fast/Eco mode]
+  API --> Voice[Voice pipeline<br/>VAD, STT, TTS]
+  API -. traces .-> LF[Langfuse<br/>tracing + scores]
+  CI[GitHub Actions<br/>lint, tests, RAG evals] -.-> API
+```
+
+## Components and why each one exists
+
+| Component | Phase | What it does | Why it exists |
+|---|---|---|---|
+| **Web app** | P0 | Chat UI, PDF viewer with highlight, graph explorer, trust drawer, mic button | The user-facing product. Showing citations and traces visually is what makes the AI trustworthy. |
+| **API service** | P0 | Handles requests, retrieval, prompting, streaming | One place for business logic, auth and LLM calls. Keeps API keys off the browser. |
+| **Postgres + pgvector** | P0/P1 | Stores documents, chunks, embeddings, keyword index, app data | One database for relational data *and* vectors is simpler than a separate vector DB at this scale. You already know Postgres. |
+| **Redis + worker** | P2 | Runs slow jobs (parsing, VLM, transcription, embedding) in the background | Ingesting a 100-page PDF or a 1-hour video takes minutes. An HTTP request can't wait that long. |
+| **Neo4j** | P5 | Stores entities and relationships | Multi-hop questions ("who owns tools that depend on X?") are natural graph traversals and awkward as SQL joins over chunks. |
+| **Agent orchestrator** | P6 | Plans multi-step goals and calls tools | Some goals need several steps, data queries and actions, which one prompt can't do reliably. |
+| **Cloud LLMs** | P1 | Generation, VLM, judging | Strong models at zero cost on free tiers. |
+| **Local SLM** | P7 | Fast, cheap structured tasks | Repetitive extraction/SQL calls don't need a big model. It shows the cost/latency trade-off. |
+| **Voice pipeline** | P8 | Speech in and out, interruptible | A natural interface. It teaches streaming and latency budgets. |
+| **Langfuse** | P4 | Traces every LLM call, cost, latency, eval scores | You can't improve or debug what you can't see. It powers the trust drawer. |
+| **GitHub Actions** | P0/P4 | Lint, tests, eval gates on every PR | Catches regressions, including answer-quality regressions, before merge. |
+
+## Local infrastructure (laptop)
+Everything except the cloud LLM APIs runs in **Docker Compose**: web, api, worker, postgres, redis, neo4j, langfuse (and its own db). Expect high RAM use once all services are on. Compose profiles (decided in a later phase) can start only what the current phase needs.
+
+## Data flows
+1. **Ingest:** upload → API stores the file → job queued → worker parses, describes figures, transcribes, chunks, embeds and extracts entities → Postgres + Neo4j.
+2. **Ask:** question → hybrid retrieve (dense + BM25) → rerank → (+ graph context) → LLM → streamed answer with citations → trace to Langfuse.
+3. **Research:** goal → planner → sub-agents use tools → human approves actions → report.
+4. **Voice:** mic audio → VAD → STT → the Ask/Research flow → TTS → speaker, interruptible.

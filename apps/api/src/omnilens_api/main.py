@@ -1,48 +1,48 @@
-"""FastAPI application: P0 'hello' endpoints."""
+"""FastAPI application factory."""
 
+import asyncio
 from contextlib import asynccontextmanager
-from typing import Annotated
+from pathlib import Path
 
-from fastapi import Depends, FastAPI
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from fastapi import FastAPI
 
-from omnilens_api.config import database_url
-from omnilens_api.db import get_conn, make_engine
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Runs once at startup (before yield) and once at shutdown (after yield).
-    app.state.engine = make_engine(database_url())
-    yield
-    await app.state.engine.dispose()  # close pooled connections cleanly
+from omnilens_api.config import (
+    MAX_UPLOAD_BYTES,
+    database_url,
+    embedding_cache_dir,
+    uploads_dir,
+)
+from omnilens_api.db import make_engine
+from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
+from omnilens_api.routes import documents, health
 
 
-app = FastAPI(title="OmniLens AI API", lifespan=lifespan)
+def create_app(
+    embedder: Embedder | None = None,
+    uploads: Path | None = None,
+    max_upload_bytes: int = MAX_UPLOAD_BYTES,
+) -> FastAPI:
+    """Build the app. Tests pass a fake `embedder` and a temp `uploads` directory."""
 
-Conn = Annotated[AsyncConnection, Depends(get_conn)]
-
-
-@app.get("/health")
-async def health() -> dict[str, str]:
-    """Liveness: the process is up. Deliberately does not touch the database."""
-    return {"status": "ok"}
-
-
-@app.get("/hello")
-async def hello(conn: Conn) -> dict[str, str]:
-    """Reads from Postgres: server version and the installed pgvector version."""
-    row = (
-        await conn.execute(
-            text(
-                "SELECT current_setting('server_version') AS postgres, "
-                "(SELECT extversion FROM pg_extension WHERE extname = 'vector') AS pgvector"
-            )
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Runs once at startup (before yield) and once at shutdown (after yield).
+        app.state.engine = make_engine(database_url())
+        # Loading the model takes seconds (and downloads it on the very first run),
+        # so do it in a worker thread instead of blocking the event loop.
+        app.state.embedder = embedder or await asyncio.to_thread(
+            FastEmbedEmbedder.load, embedding_cache_dir()
         )
-    ).one()
-    return {
-        "message": "Hello from OmniLens AI",
-        "postgres": row.postgres,
-        "pgvector": row.pgvector or "not installed",
-    }
+        app.state.uploads_dir = uploads or uploads_dir()
+        app.state.uploads_dir.mkdir(parents=True, exist_ok=True)
+        app.state.max_upload_bytes = max_upload_bytes
+        yield
+        await app.state.engine.dispose()  # close pooled connections cleanly
+
+    app = FastAPI(title="OmniLens AI API", lifespan=lifespan)
+    app.include_router(health.router)
+    app.include_router(documents.router)
+    return app
+
+
+app = create_app()  # what Uvicorn runs: omnilens_api.main:app

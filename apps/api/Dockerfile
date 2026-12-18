@@ -40,6 +40,13 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
+# Directories for data that must outlive the container. Creating them here, owned by
+# `app`, matters: Docker copies this ownership into a new named volume on first use,
+# so the non-root user can write to /models and /uploads.
+RUN mkdir /models /uploads && chown app:app /models /uploads
+ENV EMBEDDING_CACHE_DIR=/models \
+    UPLOADS_DIR=/uploads
+
 USER app
 WORKDIR /app
 

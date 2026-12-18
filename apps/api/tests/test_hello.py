@@ -1,17 +1,4 @@
-"""API tests. /hello hits the real Postgres from docker compose (or the CI service)."""
-
-import pytest
-from fastapi.testclient import TestClient
-
-from omnilens_api.main import app
-
-
-@pytest.fixture
-def client():
-    # Using TestClient as a context manager runs the app's lifespan
-    # (creates and disposes the DB engine), exactly like a real server start.
-    with TestClient(app) as c:
-        yield c
+"""API tests. /hello hits the real test Postgres (see conftest.py)."""
 
 
 def test_health(client):

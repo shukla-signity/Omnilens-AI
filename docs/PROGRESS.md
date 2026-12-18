@@ -1,29 +1,26 @@
 # Progress
 
-**Current phase:** P0 Foundations (wrap-up; P0 merged to `develop` in PR #2, CI fix on `phase-0/fix-ci-setup-uv`)
+**Current phase:** P1 Thin RAG slice (branch `phase-1/thin-rag`)
 **Last updated:** 2026-12-18
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
 - [x] `CLAUDE.md`, `ROADMAP.md`, `ARCHITECTURE.md`, ADR and learning templates written
 
-## Next (P0)
-- [x] Concept primer: monorepo, Docker Compose, CI
-- [x] Decide: API framework → FastAPI (ADR 0001)
-- [x] Decide: web framework → Vite + React + TS (ADR 0002)
-- [x] Decide: Python tooling → uv (ADR 0003)
-- [x] Decide: CI → GitHub Actions (ADR 0004)
-- [x] `git init`, create the GitHub repo, first commit
-- [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
-- [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
-- [x] API "hello" that reads from Postgres (FastAPI + Uvicorn, multi-stage Dockerfile, ADRs 0006-0008)
-- [x] Web "hello" that calls the API (Vite + React + TS, nginx `/api` proxy, ADRs 0009-0010). **P0 checkpoint met:** `docker compose up` → http://localhost:8080 shows data read from Postgres via the API
-- [x] Pre-commit hooks: hygiene + secrets, Ruff, oxlint (ADRs 0011-0013)
-- [x] CI workflow written (`.github/workflows/ci.yml`): pre-commit, api-tests, web, compose-smoke; each job rehearsed locally
-- [x] Pushed and merged: PR #2 `phase-0/foundations` → `develop`
-- [ ] CI green on GitHub: PR #2 had `pre-commit` and `api-tests` red (`astral-sh/setup-uv@v10` doesn't exist); fixed by pinning `v10.4.2`, needs a PR
-- [ ] Branch protection on `develop` (require CI to pass before merge)
-- [x] Write `docs/learning/phase-0.md`
+## P0 (complete, merged in PRs #2 and #3; notes in `docs/learning/phase-0.md`)
+- [x] Everything on the P0 checklist, CI green on `develop`
+- [ ] Optional: branch protection on `develop` (require the 4 CI checks)
+
+## Next (P1)
+- [x] Concept primer, ADRs 0014-0020 (embeddings, LLM, PDF, streaming, Alembic, pgvector/HNSW, uploads)
+- [x] 1. Schema with Alembic (documents, chunks, HNSW index); migrations run on API container start
+- [x] 2. PDF extraction + chunking (pure functions, 25 tests incl. mutation-checked chunker)
+- [x] 3. Embeddings + `POST /documents` ingest + `GET /documents` (fastembed bge-small, volumes `models` and `uploads`, 40 tests, isolated test DB)
+- [x] 4. Retrieval + `GET /search` (HNSW + iterative scan; regression test for the post-filter trap; 53 tests)
+- [x] 5. LLM + `POST /ask` over SSE (code + tests done; real-key run pending: needs `GEMINI_API_KEY` in `.env`)
+- [x] 6. Web UI: upload, ask, streamed answer, sources (browser run with a real key pending)
+- [ ] 7. Evals: golden questions, hit@k / MRR / latency; failures log
+- [ ] 8. CI updates, `docs/learning/phase-1.md`, PR into `develop`
 
 ## Open questions
 - None yet.
@@ -32,3 +29,10 @@
 - **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
 - **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.
 - **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.
+- **P1 failures log (seed for `docs/learning/phase-1.md`; confirm with real evals before claiming).** Observed while building step 2:
+  - Tables flatten: `Item   Price   Qty` becomes `Item Price Qty`, so column alignment is gone and a number's meaning depends on its position. (P2: layout-aware parsing / vision model.)
+  - Pages with no extractable text (scans) produce zero chunks and are silently invisible to search. (P2: OCR / vision.) The ingest endpoint should at least report how many pages had no text.
+  - Hyphenated line breaks (`exam-\nple`) are not rejoined, so the word is split in the embedding input.
+  - Nearest-neighbour search has no built-in "irrelevant" cutoff. With the real model, a good match scored cosine distance 0.31-0.40 and the gibberish query "xyzzy plugh" still scored 0.54-0.67 against the same three passages. Retrieval always returns k chunks, so the prompt must make the LLM say "I don't know", and P3 may need a distance threshold (measure it, don't guess).
+  - Ingestion is synchronous: the upload request waits for extract + embed + store. Tiny PDFs take ~0.1 s; measure a 100-page PDF in step 7 and note the wait (motivates the P2 queue).
+  - HNSW + a `WHERE` filter can return **zero rows** (the index yields its ~40 globally nearest chunks, the filter discards them). Only happens when the planner picks HNSW: in a probe, a filtered document with 10-100 chunks next to a 3,000-chunk one was fine, 300+ chunks (about 9% of the table) returned 0. Fixed with `hnsw.iterative_scan = strict_order` (see `retrieval.py`); the bug would have appeared and vanished as the data grew.

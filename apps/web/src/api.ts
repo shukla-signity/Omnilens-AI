@@ -13,3 +13,122 @@ export async function fetchHello(signal?: AbortSignal): Promise<Hello> {
   }
   return (await resp.json()) as Hello
 }
+
+// ---- Documents -------------------------------------------------------------
+
+export type DocumentInfo = {
+  id: number
+  filename: string
+  sha256: string
+  page_count: number
+  chunk_count: number
+}
+
+export type IngestResult = DocumentInfo & {
+  already_ingested: boolean
+  empty_pages: number
+  timings_ms: Record<string, number>
+}
+
+// FastAPI errors look like {"detail": "text"} (or a list for 422 validation errors).
+async function errorMessage(resp: Response): Promise<string> {
+  try {
+    const body = (await resp.json()) as { detail?: unknown }
+    if (typeof body.detail === 'string') return body.detail
+    if (body.detail !== undefined) return JSON.stringify(body.detail)
+  } catch {
+    // body was not JSON; fall through
+  }
+  return `${resp.status} ${resp.statusText}`
+}
+
+export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[]> {
+  const resp = await fetch('/api/documents', { signal })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as DocumentInfo[]
+}
+
+export async function uploadDocument(file: File): Promise<IngestResult> {
+  const form = new FormData()
+  form.append('file', file) // the browser sets the multipart boundary header itself
+  const resp = await fetch('/api/documents', { method: 'POST', body: form })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as IngestResult
+}
+
+// ---- Asking (SSE over fetch, ADR 0017) -------------------------------------
+
+export type Source = {
+  n: number
+  chunk_id: number
+  document_id: number
+  filename: string
+  page_number: number
+  distance: number
+  content: string
+}
+
+export type Timings = { retrieve: number; ttft: number | null; total: number }
+
+export type AskEvent =
+  | { type: 'sources'; sources: Source[] }
+  | { type: 'token'; text: string }
+  | { type: 'done'; cited_pages: number[]; invalid_citations: number[]; timings_ms: Timings }
+  | { type: 'error'; message: string }
+
+/**
+ * Incremental parser for a Server-Sent Events byte stream.
+ * Network chunks can end anywhere (mid-line, mid-event, mid-UTF-8 character), so text is
+ * buffered and an event is emitted only once its terminating blank line has arrived.
+ */
+export class SseParser {
+  private buffer = ''
+
+  push(text: string): { event: string; data: string }[] {
+    this.buffer += text.replace(/\r\n/g, '\n')
+    const out: { event: string; data: string }[] = []
+    let end: number
+    while ((end = this.buffer.indexOf('\n\n')) !== -1) {
+      const block = this.buffer.slice(0, end)
+      this.buffer = this.buffer.slice(end + 2)
+      let event = 'message'
+      const data: string[] = []
+      for (const line of block.split('\n')) {
+        if (line.startsWith(':')) continue // comment / keep-alive
+        const colon = line.indexOf(':')
+        const field = colon === -1 ? line : line.slice(0, colon)
+        const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
+        if (field === 'event') event = value
+        else if (field === 'data') data.push(value)
+      }
+      if (data.length > 0) out.push({ event, data: data.join('\n') })
+    }
+    return out
+  }
+}
+
+/** POST /ask and yield events as they arrive. EventSource can't POST, so we use fetch. */
+export async function* ask(
+  question: string,
+  documentId: number | null,
+  signal?: AbortSignal,
+): AsyncGenerator<AskEvent> {
+  const resp = await fetch('/api/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, document_id: documentId }),
+    signal,
+  })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  if (!resp.body) throw new Error('This browser cannot stream responses')
+
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader()
+  const parser = new SseParser()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    for (const { event, data } of parser.push(value)) {
+      yield { type: event, ...(JSON.parse(data) as object) } as AskEvent
+    }
+  }
+}

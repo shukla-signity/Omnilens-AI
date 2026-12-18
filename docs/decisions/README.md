@@ -20,3 +20,10 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0011](0011-python-lint-format-ruff.md) | Python lint and format: Ruff | P0 | Accepted |
 | [0012](0012-web-lint-oxlint.md) | Web lint: oxlint | P0 | Accepted |
 | [0013](0013-git-hooks-pre-commit.md) | Git hook runner: pre-commit | P0 | Accepted |
+| [0014](0014-embeddings-fastembed-bge-small.md) | Embeddings: fastembed + bge-small-en-v1.5 | P1 | Accepted |
+| [0015](0015-llm-gemini-flash-behind-interface.md) | LLM: Gemini Flash behind our own interface | P1 | Accepted |
+| [0016](0016-pdf-text-pypdf.md) | PDF text extraction: pypdf | P1 | Accepted |
+| [0017](0017-streaming-sse-over-fetch.md) | Answer streaming: Server-Sent Events over fetch | P1 | Accepted |
+| [0018](0018-migrations-alembic.md) | Schema migrations: Alembic | P1 | Accepted |
+| [0019](0019-vector-search-pgvector-hnsw.md) | Vector search: pgvector Python package + HNSW index | P1 | Accepted |
+| [0020](0020-file-uploads-python-multipart.md) | File uploads: python-multipart | P1 | Accepted |

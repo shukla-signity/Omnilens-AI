@@ -88,6 +88,15 @@ jobs:
       - run: docker compose up -d --build --wait
       - name: Web -> nginx -> API -> Postgres
         run: curl -fsS http://localhost:8080/api/hello | tee /dev/stderr | grep -q '"pgvector":"0.8.7"'
+      # Alembic ran on API start (ADR 0018): the documents table exists and is empty.
+      - name: Migrations applied (GET /documents)
+        run: curl -fsS http://localhost:8080/api/documents | tee /dev/stderr | grep -qx '\[\]'
+      # No GEMINI_API_KEY in CI: /ask must answer a clear 503, not crash.
+      - name: /ask without an LLM key is a clean 503
+        run: |
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -X POST http://localhost:8080/api/ask \
+            -H 'content-type: application/json' -d '{"question":"hi"}')
+          test "$code" = 503
       - name: Logs on failure
         if: failure()
         run: docker compose logs

@@ -1,0 +1,56 @@
+"""Debug endpoint: see exactly which chunks retrieval returns for a question."""
+
+import asyncio
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
+
+from omnilens_api.db import Conn
+from omnilens_api.embeddings import Embedder, get_embedder
+from omnilens_api.retrieval import search
+
+router = APIRouter(tags=["search"])
+
+
+class HitOut(BaseModel):
+    chunk_id: int
+    document_id: int
+    filename: str
+    page_number: int
+    chunk_index: int
+    distance: float
+    content: str
+
+
+class SearchOut(BaseModel):
+    query: str
+    k: int
+    hits: list[HitOut]
+    timings_ms: dict[str, float]
+
+
+@router.get("/search", response_model=SearchOut)
+async def search_chunks(
+    conn: Conn,
+    embedder: Annotated[Embedder, Depends(get_embedder)],
+    q: Annotated[str, Query(min_length=1, max_length=1000, description="The question")],
+    k: Annotated[int, Query(ge=1, le=20)] = 5,
+    document_id: Annotated[int | None, Query(description="Restrict to one document")] = None,
+) -> SearchOut:
+    t = time.perf_counter()
+    # Questions are embedded with the *query* method (bge adds an instruction prefix).
+    vector = await asyncio.to_thread(embedder.embed_query, q)
+    embed_ms = round((time.perf_counter() - t) * 1000, 1)
+
+    t = time.perf_counter()
+    hits = await search(conn, vector, k=k, document_id=document_id)
+    search_ms = round((time.perf_counter() - t) * 1000, 1)
+
+    return SearchOut(
+        query=q,
+        k=k,
+        hits=[HitOut(**{**h.__dict__, "distance": round(h.distance, 4)}) for h in hits],
+        timings_ms={"embed_query": embed_ms, "search": search_ms},
+    )

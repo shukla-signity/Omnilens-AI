@@ -1,50 +1,248 @@
-import { useEffect, useState } from 'react'
-import { fetchHello, type Hello } from './api'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ask,
+  listDocuments,
+  uploadDocument,
+  type AskEvent,
+  type DocumentInfo,
+  type Source,
+  type Timings,
+} from './api'
 
-type State =
-  | { kind: 'loading' }
-  | { kind: 'ok'; data: Hello }
-  | { kind: 'error'; message: string }
+type Answer = {
+  question: string
+  text: string
+  sources: Source[]
+  status: 'streaming' | 'done' | 'error'
+  cited: number[]
+  invalid: number[]
+  timings?: Timings
+  error?: string
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+/** Turn "[page 3]" in the answer into a highlighted badge; everything else stays text. */
+function renderAnswer(text: string) {
+  return text.split(/(\[pages?\s+\d+(?:\s*(?:[,\-–&]|and)\s*\d+)*\])/i).map((part, i) =>
+    /^\[pages?\s/i.test(part) ? (
+      <mark key={i} className="cite">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  )
+}
 
 function App() {
-  const [state, setState] = useState<State>({ kind: 'loading' })
+  const [docs, setDocs] = useState<DocumentInfo[]>([])
+  const [docsError, setDocsError] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [uploadNote, setUploadNote] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [scope, setScope] = useState<number | null>(null) // null = all documents
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState<Answer | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
+  async function refreshDocs() {
+    try {
+      setDocs(await listDocuments())
+      setDocsError(null)
+    } catch (err) {
+      setDocsError(message(err))
+    }
+  }
 
   useEffect(() => {
-    // AbortController cancels the request if the component unmounts
-    // (React StrictMode mounts twice in development).
     const controller = new AbortController()
-    fetchHello(controller.signal)
-      .then((data) => setState({ kind: 'ok', data }))
+    listDocuments(controller.signal)
+      .then(setDocs)
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return
-        const message = err instanceof Error ? err.message : String(err)
-        setState({ kind: 'error', message })
+        if (!controller.signal.aborted) setDocsError(message(err))
       })
     return () => controller.abort()
   }, [])
 
+  async function onUpload(file: File | undefined) {
+    if (!file) return
+    setUploading(true)
+    setUploadError(null)
+    setUploadNote(null)
+    try {
+      const r = await uploadDocument(file)
+      const ms = Math.round(Object.values(r.timings_ms).reduce((a, b) => a + b, 0))
+      setUploadNote(
+        r.already_ingested
+          ? `${r.filename} was already uploaded.`
+          : `${r.filename}: ${r.page_count} pages, ${r.chunk_count} chunks in ${(ms / 1000).toFixed(1)} s.` +
+              (r.empty_pages > 0 ? ` ${r.empty_pages} page(s) had no text (scanned?) and can't be searched.` : ''),
+      )
+      await refreshDocs()
+    } catch (err) {
+      setUploadError(message(err))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function onAsk(e: React.FormEvent) {
+    e.preventDefault()
+    const q = question.trim()
+    if (!q || answer?.status === 'streaming') return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setAnswer({ question: q, text: '', sources: [], status: 'streaming', cited: [], invalid: [] })
+    try {
+      for await (const ev of ask(q, scope, controller.signal)) {
+        setAnswer((a) => (a ? apply(a, ev) : a))
+      }
+      // The stream can end without done/error if the connection drops.
+      setAnswer((a) =>
+        a && a.status === 'streaming'
+          ? { ...a, status: 'error', error: 'The connection closed before the answer finished.' }
+          : a,
+      )
+    } catch (err) {
+      if (controller.signal.aborted) return
+      setAnswer((a) => (a ? { ...a, status: 'error', error: message(err) } : a))
+    }
+  }
+
   return (
     <main>
       <h1>OmniLens AI</h1>
-      {state.kind === 'loading' && <p>Contacting the API…</p>}
-      {state.kind === 'ok' && (
-        <>
-          <p className="ok">{state.data.message}</p>
-          <dl>
-            <dt>Postgres</dt>
-            <dd>{state.data.postgres}</dd>
-            <dt>pgvector</dt>
-            <dd>{state.data.pgvector}</dd>
-          </dl>
-        </>
-      )}
-      {state.kind === 'error' && (
-        <p className="error" role="alert">
-          Could not reach the API: {state.message}
-        </p>
-      )}
+
+      <section>
+        <h2>Documents</h2>
+        <label className="upload">
+          <input
+            type="file"
+            accept="application/pdf,.pdf"
+            disabled={uploading}
+            onChange={(e) => {
+              void onUpload(e.target.files?.[0])
+              e.target.value = '' // allow re-selecting the same file
+            }}
+          />
+        </label>
+        {uploading && <p>Reading, chunking and embedding… (can take a while for long PDFs)</p>}
+        {uploadNote && <p className="ok">{uploadNote}</p>}
+        {uploadError && (
+          <p className="error" role="alert">
+            Upload failed: {uploadError}
+          </p>
+        )}
+        {docsError && (
+          <p className="error" role="alert">
+            Could not load documents: {docsError}
+          </p>
+        )}
+        {docs.length === 0 && !docsError && <p className="muted">No documents yet.</p>}
+        <ul className="docs">
+          {docs.map((d) => (
+            <li key={d.id}>
+              {d.filename} <span className="muted">· {d.page_count} pages · {d.chunk_count} chunks</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section>
+        <h2>Ask</h2>
+        <form onSubmit={onAsk}>
+          <textarea
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask a question about your documents…"
+            rows={3}
+            maxLength={1000}
+          />
+          <div className="row">
+            <select
+              value={scope ?? ''}
+              onChange={(e) => setScope(e.target.value === '' ? null : Number(e.target.value))}
+              aria-label="Search in"
+            >
+              <option value="">All documents</option>
+              {docs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.filename}
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={!question.trim() || answer?.status === 'streaming'}>
+              {answer?.status === 'streaming' ? 'Answering…' : 'Ask'}
+            </button>
+          </div>
+        </form>
+
+        {answer && (
+          <article className="answer">
+            <h3>{answer.question}</h3>
+            <p className="answer-text">
+              {renderAnswer(answer.text)}
+              {answer.status === 'streaming' && <span className="cursor">▍</span>}
+            </p>
+            {answer.status === 'error' && (
+              <p className="error" role="alert">
+                {answer.error}
+              </p>
+            )}
+            {answer.invalid.length > 0 && (
+              <p className="warn">
+                Cited page(s) {answer.invalid.join(', ')} were not among the retrieved sources; treat
+                with caution.
+              </p>
+            )}
+            {answer.timings && (
+              <p className="muted">
+                retrieval {answer.timings.retrieve} ms · first token {answer.timings.ttft ?? '–'} ms ·
+                total {answer.timings.total} ms
+              </p>
+            )}
+            {answer.sources.length > 0 && (
+              <details open>
+                <summary>Sources ({answer.sources.length})</summary>
+                <ol className="sources">
+                  {answer.sources.map((s) => (
+                    <li key={s.chunk_id} className={answer.cited.includes(s.page_number) ? 'cited' : ''}>
+                      <strong>
+                        {s.filename}, page {s.page_number}
+                      </strong>{' '}
+                      <span className="muted">distance {s.distance}</span>
+                      <p>{s.content}</p>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
+          </article>
+        )}
+      </section>
     </main>
   )
+}
+
+function apply(a: Answer, ev: AskEvent): Answer {
+  switch (ev.type) {
+    case 'sources':
+      return { ...a, sources: ev.sources }
+    case 'token':
+      return { ...a, text: a.text + ev.text }
+    case 'done':
+      return {
+        ...a,
+        status: 'done',
+        cited: ev.cited_pages,
+        invalid: ev.invalid_citations,
+        timings: ev.timings_ms,
+      }
+    case 'error':
+      return { ...a, status: 'error', error: ev.message }
+  }
 }
 
 export default App

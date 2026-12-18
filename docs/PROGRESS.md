@@ -18,7 +18,7 @@
 - [x] 3. Embeddings + `POST /documents` ingest + `GET /documents` (fastembed bge-small, volumes `models` and `uploads`, 40 tests, isolated test DB)
 - [x] 4. Retrieval + `GET /search` (HNSW + iterative scan; regression test for the post-filter trap; 53 tests)
 - [x] 5. LLM + `POST /ask` over SSE (code + tests done; real-key run pending: needs `GEMINI_API_KEY` in `.env`)
-- [ ] 6. Web UI: upload, ask, streamed answer, sources
+- [x] 6. Web UI: upload, ask, streamed answer, sources (browser run with a real key pending)
 - [ ] 7. Evals: golden questions, hit@k / MRR / latency; failures log
 - [ ] 8. CI updates, `docs/learning/phase-1.md`, PR into `develop`
 

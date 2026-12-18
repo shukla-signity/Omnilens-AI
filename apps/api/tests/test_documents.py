@@ -1,14 +1,11 @@
 import hashlib
 
 import pytest
+from helpers import upload
 from pdf_factory import make_pdf
 
 PAGE1 = "Refund policy. Customers may return any item within 30 days for a full refund."
 PAGE2 = "Shipping takes five business days within the country."
-
-
-def upload(client, data: bytes, name: str = "doc.pdf", content_type="application/pdf"):
-    return client.post("/documents", files={"file": (name, data, content_type)})
 
 
 def test_upload_creates_document_and_chunks_with_correct_pages(client, db, uploads):

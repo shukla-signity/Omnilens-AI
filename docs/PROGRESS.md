@@ -16,7 +16,7 @@
 - [x] 1. Schema with Alembic (documents, chunks, HNSW index); migrations run on API container start
 - [x] 2. PDF extraction + chunking (pure functions, 25 tests incl. mutation-checked chunker)
 - [x] 3. Embeddings + `POST /documents` ingest + `GET /documents` (fastembed bge-small, volumes `models` and `uploads`, 40 tests, isolated test DB)
-- [ ] 4. Retrieval + `GET /search`
+- [x] 4. Retrieval + `GET /search` (HNSW + iterative scan; regression test for the post-filter trap; 53 tests)
 - [ ] 5. LLM + `POST /ask` over SSE (needs a Gemini API key in `.env`)
 - [ ] 6. Web UI: upload, ask, streamed answer, sources
 - [ ] 7. Evals: golden questions, hit@k / MRR / latency; failures log
@@ -35,3 +35,4 @@
   - Hyphenated line breaks (`exam-\nple`) are not rejoined, so the word is split in the embedding input.
   - Nearest-neighbour search has no built-in "irrelevant" cutoff. With the real model, a good match scored cosine distance 0.31-0.40 and the gibberish query "xyzzy plugh" still scored 0.54-0.67 against the same three passages. Retrieval always returns k chunks, so the prompt must make the LLM say "I don't know", and P3 may need a distance threshold (measure it, don't guess).
   - Ingestion is synchronous: the upload request waits for extract + embed + store. Tiny PDFs take ~0.1 s; measure a 100-page PDF in step 7 and note the wait (motivates the P2 queue).
+  - HNSW + a `WHERE` filter can return **zero rows** (the index yields its ~40 globally nearest chunks, the filter discards them). Only happens when the planner picks HNSW: in a probe, a filtered document with 10-100 chunks next to a 3,000-chunk one was fine, 300+ chunks (about 9% of the table) returned 0. Fixed with `hnsw.iterative_scan = strict_order` (see `retrieval.py`); the bug would have appeared and vanished as the data grew.

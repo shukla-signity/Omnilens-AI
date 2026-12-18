@@ -14,7 +14,7 @@ from omnilens_api.config import (
 )
 from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
-from omnilens_api.routes import documents, health
+from omnilens_api.routes import documents, health, search
 
 
 def create_app(
@@ -42,6 +42,7 @@ def create_app(
     app = FastAPI(title="OmniLens AI API", lifespan=lifespan)
     app.include_router(health.router)
     app.include_router(documents.router)
+    app.include_router(search.router)
     return app
 
 

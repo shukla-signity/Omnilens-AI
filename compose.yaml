@@ -32,6 +32,9 @@ services:
     environment:
       # Inside the Compose network the database is reachable by its service name `db`, on 5432.
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # From .env. Empty means "no LLM": the API starts anyway and /ask answers 503.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
     volumes:
       # The embedding model (~65 MB) downloads on first start; keeping it in a volume
       # means rebuilding or recreating the container does not download it again.

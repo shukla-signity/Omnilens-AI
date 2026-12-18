@@ -10,19 +10,24 @@ from omnilens_api.config import (
     MAX_UPLOAD_BYTES,
     database_url,
     embedding_cache_dir,
+    gemini_api_key,
+    gemini_model,
     uploads_dir,
 )
 from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
-from omnilens_api.routes import documents, health, search
+from omnilens_api.llm.base import LLMProvider
+from omnilens_api.llm.gemini import GeminiProvider
+from omnilens_api.routes import ask, documents, health, search
 
 
 def create_app(
     embedder: Embedder | None = None,
+    llm: LLMProvider | None = None,
     uploads: Path | None = None,
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
 ) -> FastAPI:
-    """Build the app. Tests pass a fake `embedder` and a temp `uploads` directory."""
+    """Build the app. Tests pass a fake `embedder` and `llm` and a temp `uploads` directory."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -33,6 +38,9 @@ def create_app(
         app.state.embedder = embedder or await asyncio.to_thread(
             FastEmbedEmbedder.load, embedding_cache_dir()
         )
+        # No key = no LLM: the app still starts (upload and search work) and /ask answers 503.
+        key = gemini_api_key()
+        app.state.llm = llm or (GeminiProvider(key, gemini_model()) if key else None)
         app.state.uploads_dir = uploads or uploads_dir()
         app.state.uploads_dir.mkdir(parents=True, exist_ok=True)
         app.state.max_upload_bytes = max_upload_bytes
@@ -43,6 +51,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(documents.router)
     app.include_router(search.router)
+    app.include_router(ask.router)
     return app
 
 

@@ -30,3 +30,21 @@ class FakeEmbedder:
 
     def embed_query(self, text: str) -> list[float]:
         return self._vec(text)
+
+
+class FakeLLM:
+    """Streams scripted fragments and records what it was asked. Never touches a network."""
+
+    def __init__(self, tokens: list[str] | None = None, fail_after: int | None = None) -> None:
+        self.tokens = tokens if tokens is not None else ["Hello ", "[page 1]."]
+        self.fail_after = fail_after  # raise after yielding this many tokens
+        self.calls: list[tuple[str, str]] = []  # (system, user) per call
+
+    async def stream(self, system: str, user: str):
+        self.calls.append((system, user))
+        for i, t in enumerate(self.tokens):
+            if self.fail_after is not None and i == self.fail_after:
+                raise RuntimeError("boom: secret-detail")
+            yield t
+        if self.fail_after is not None and self.fail_after >= len(self.tokens):
+            raise RuntimeError("boom: secret-detail")

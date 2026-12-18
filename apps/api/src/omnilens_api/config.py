@@ -28,3 +28,14 @@ def uploads_dir() -> Path:
 
 # Largest PDF we accept. nginx's client_max_body_size must be at least this.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def gemini_api_key() -> str | None:
+    """The key lives only in .env / the environment, never in code or git (ADR 0015)."""
+    return os.environ.get("GEMINI_API_KEY") or None
+
+
+def gemini_model() -> str:
+    # "gemini-flash-latest" is Google's moving alias for the newest Flash model.
+    # Pin an exact name in .env when you want repeatable eval numbers.
+    return os.environ.get("GEMINI_MODEL") or "gemini-flash-latest"

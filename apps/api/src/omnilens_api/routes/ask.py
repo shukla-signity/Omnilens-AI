@@ -1,0 +1,128 @@
+"""POST /ask: retrieve, build a grounded prompt, stream the LLM's answer as SSE (ADR 0017).
+
+Server-Sent Events is plain HTTP with `Content-Type: text/event-stream`. The body is a
+sequence of messages, each `event: <name>\\ndata: <json>\\n\\n`, flushed as they happen.
+Events we send:  sources -> token (many) -> done     or     ... -> error
+"""
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from omnilens_api.db import Conn
+from omnilens_api.embeddings import Embedder, get_embedder
+from omnilens_api.llm.base import LLMProvider, get_llm
+from omnilens_api.prompting import (
+    NO_DOCUMENTS_ANSWER,
+    SYSTEM_PROMPT,
+    build_user_prompt,
+    check_citations,
+)
+from omnilens_api.retrieval import search
+
+router = APIRouter(tags=["ask"])
+log = logging.getLogger(__name__)
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    k: int = Field(default=5, ge=1, le=20)
+    document_id: int | None = None
+
+
+def _event(name: str, data: dict) -> str:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+
+def _ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)
+
+
+@router.post("/ask")
+async def ask(
+    body: AskIn,
+    conn: Conn,
+    embedder: Annotated[Embedder, Depends(get_embedder)],
+    llm: Annotated[LLMProvider, Depends(get_llm)],
+) -> StreamingResponse:
+    started = time.perf_counter()
+
+    # Retrieval happens BEFORE the stream starts. If it fails, the client gets a normal
+    # HTTP error instead of a half-open event stream, and the DB connection is released
+    # as soon as we have the chunks (the LLM call can take many seconds).
+    vector = await asyncio.to_thread(embedder.embed_query, body.question)
+    hits = await search(conn, vector, k=body.k, document_id=body.document_id)
+    retrieve_ms = _ms(started)
+
+    sources = [
+        {
+            "n": i,
+            "chunk_id": h.chunk_id,
+            "document_id": h.document_id,
+            "filename": h.filename,
+            "page_number": h.page_number,
+            "distance": round(h.distance, 4),
+            "content": h.content,
+        }
+        for i, h in enumerate(hits, start=1)
+    ]
+
+    async def events() -> AsyncIterator[str]:
+        yield _event("sources", {"sources": sources})
+        if not hits:
+            # Nothing to ground on: answer without spending an LLM call (free-tier quota).
+            yield _event("token", {"text": NO_DOCUMENTS_ANSWER})
+            yield _event(
+                "done",
+                {
+                    "cited_pages": [],
+                    "invalid_citations": [],
+                    "timings_ms": {"retrieve": retrieve_ms, "ttft": None, "total": _ms(started)},
+                },
+            )
+            return
+
+        parts: list[str] = []
+        ttft_ms: float | None = None
+        try:
+            async for text in llm.stream(SYSTEM_PROMPT, build_user_prompt(body.question, hits)):
+                if ttft_ms is None:
+                    ttft_ms = _ms(started)  # time to first token: what the user feels
+                parts.append(text)
+                yield _event("token", {"text": text})
+        except Exception as exc:
+            # Log the details server-side; send the client only a generic message, since
+            # SDK errors can echo request details.
+            log.exception("LLM stream failed")
+            yield _event(
+                "error", {"message": f"The language model call failed ({type(exc).__name__})."}
+            )
+            return
+
+        cited, invalid = check_citations("".join(parts), hits)
+        yield _event(
+            "done",
+            {
+                "cited_pages": cited,
+                "invalid_citations": invalid,
+                "timings_ms": {"retrieve": retrieve_ms, "ttft": ttft_ms, "total": _ms(started)},
+            },
+        )
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # nginx honours this header: it turns proxy buffering off for this response
+            # even if the location block forgot to (belt and braces with nginx.conf).
+            "X-Accel-Buffering": "no",
+        },
+    )

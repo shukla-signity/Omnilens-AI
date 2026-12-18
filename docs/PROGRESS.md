@@ -19,8 +19,9 @@
 - [x] 4. Retrieval + `GET /search` (HNSW + iterative scan; regression test for the post-filter trap; 53 tests)
 - [x] 5. LLM + `POST /ask` over SSE (code + tests done; real-key run pending: needs `GEMINI_API_KEY` in `.env`)
 - [x] 6. Web UI: upload, ask, streamed answer, sources (browser run with a real key pending)
-- [ ] 7. Evals: golden questions, hit@k / MRR / latency; failures log
-- [ ] 8. CI updates, `docs/learning/phase-1.md`, PR into `develop`
+- [x] 7. Evals: `evals/run_retrieval.py` written; manual check of 20 questions, 20 correct (owner, 2026-12-18). Harness numbers (hit@k, MRR, latency) still unrecorded, so nothing citable yet
+- [x] 8. CI updates, `docs/learning/phase-1.md` written
+- [ ] 9. Update `docs/ARCHITECTURE.md`, then open PR `phase-1/thin-rag` → `develop` (waiting for user to confirm commit and push)
 
 ## Open questions
 - None yet.

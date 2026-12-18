@@ -16,7 +16,7 @@
 - [x] `git init`, create the GitHub repo, first commit
 - [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
 - [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
-- [ ] API "hello" that reads from Postgres
+- [x] API "hello" that reads from Postgres (FastAPI + Uvicorn, multi-stage Dockerfile, ADRs 0006-0008)
 - [ ] Web "hello" that calls the API
 - [ ] CI: lint + tests on PR; pre-commit hooks
 - [ ] Write `docs/learning/phase-0.md`

@@ -12,3 +12,6 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0003](0003-python-tooling-uv.md) | Python tooling: uv | P0 | Accepted |
 | [0004](0004-ci-github-actions.md) | CI: GitHub Actions | P0 | Accepted |
 | [0005](0005-postgres-pgvector-image.md) | Database image: pgvector/pgvector:0.8.7-pg18 | P0 | Accepted |
+| [0006](0006-db-access-sqlalchemy-psycopg.md) | Database access: SQLAlchemy 2.0 (async) + psycopg 3 | P0 | Accepted |
+| [0007](0007-test-runner-pytest.md) | Test runner: pytest | P0 | Accepted |
+| [0008](0008-asgi-server-uvicorn.md) | ASGI server: Uvicorn | P0 | Accepted |

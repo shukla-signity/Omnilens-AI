@@ -1,6 +1,6 @@
 # Progress
 
-**Current phase:** P0 Foundations (in progress, branch `phase-0/foundations`)
+**Current phase:** P0 Foundations (wrap-up; P0 merged to `develop` in PR #2, CI fix on `phase-0/fix-ci-setup-uv`)
 **Last updated:** 2026-12-18
 
 ## Done
@@ -20,8 +20,10 @@
 - [x] Web "hello" that calls the API (Vite + React + TS, nginx `/api` proxy, ADRs 0009-0010). **P0 checkpoint met:** `docker compose up` → http://localhost:8080 shows data read from Postgres via the API
 - [x] Pre-commit hooks: hygiene + secrets, Ruff, oxlint (ADRs 0011-0013)
 - [x] CI workflow written (`.github/workflows/ci.yml`): pre-commit, api-tests, web, compose-smoke; each job rehearsed locally
-- [ ] CI green on a real PR into `develop` (needs push + PR)
-- [ ] Write `docs/learning/phase-0.md`
+- [x] Pushed and merged: PR #2 `phase-0/foundations` → `develop`
+- [ ] CI green on GitHub: PR #2 had `pre-commit` and `api-tests` red (`astral-sh/setup-uv@v10` doesn't exist); fixed by pinning `v10.4.2`, needs a PR
+- [ ] Branch protection on `develop` (require CI to pass before merge)
+- [x] Write `docs/learning/phase-0.md`
 
 ## Open questions
 - None yet.

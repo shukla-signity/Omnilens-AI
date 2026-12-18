@@ -25,6 +25,26 @@ flowchart TB
   CI[GitHub Actions<br/>lint, tests, RAG evals] -.-> API
 ```
 
+## Current state (after P0)
+
+```mermaid
+flowchart LR
+  B((Browser)) -->|":8080 /, /assets/*"| W["web<br/>nginx 1.30 + built React app"]
+  B -->|":8080 /api/*"| W
+  W -->|"/api stripped → :8000"| A["api<br/>Uvicorn + FastAPI"]
+  A -->|"SQLAlchemy async pool<br/>psycopg 3"| P[("db<br/>Postgres 18 + pgvector 0.8.7")]
+  P --- V[("volume<br/>omnilens_pgdata")]
+  GH[GitHub PR] --> CI["GitHub Actions<br/>pre-commit · api-tests · web · compose-smoke"]
+```
+
+| Service | Image / build | Host port | Healthcheck | Starts after |
+|---|---|---|---|---|
+| `db` | `pgvector/pgvector:0.8.7-pg18` (ADR 0005) | 5434 | `pg_isready` | — |
+| `api` | `apps/api/Dockerfile` (uv → python:3.12-slim) | 8000 | `GET /health` | db healthy |
+| `web` | `apps/web/Dockerfile` (Node 26 build → nginx 1.30) | 8080 | `GET /` | api healthy |
+
+All ports are bound to `127.0.0.1`. Endpoints: `/health` (liveness, no DB), `/hello` (reads Postgres and pgvector versions).
+
 ## Components and why each one exists
 
 | Component | Phase | What it does | Why it exists |

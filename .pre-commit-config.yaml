@@ -1,0 +1,37 @@
+# Git hooks managed by pre-commit (ADR 0013).
+# One-time setup per clone:  uv tool install pre-commit && pre-commit install
+# Run on everything:          pre-commit run --all-files
+repos:
+  # General hygiene checks, maintained by the pre-commit project.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key        # blocks committing SSH/TLS private keys
+      - id: check-added-large-files   # blocks files > 500 KB (e.g. model weights, datasets)
+      - id: check-merge-conflict      # blocks leftover <<<<<<< markers
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  # Ruff (ADR 0011). Keep `rev` equal to the ruff version in apps/api/pyproject.toml.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]                 # apply safe auto-fixes, then fail so you can review them
+        files: ^apps/api/
+      - id: ruff-format
+        files: ^apps/api/
+
+  # oxlint (ADR 0012). pre-commit installs its own copy of oxlint in an isolated
+  # Node environment, so the hook works even when nvm's Node isn't on PATH
+  # (e.g. commits from an editor). Keep the version equal to apps/web/package-lock.json.
+  - repo: local
+    hooks:
+      - id: oxlint
+        name: oxlint (apps/web)
+        entry: oxlint -c apps/web/.oxlintrc.json
+        language: node
+        additional_dependencies: ["oxlint@1.98.0"]
+        files: ^apps/web/.*\.(ts|tsx|js|jsx)$

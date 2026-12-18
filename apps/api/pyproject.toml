@@ -19,7 +19,22 @@ build-backend = "uv_build"
 dev = [
     "httpx2>=2.18.1",
     "pytest>=9.2.0",
+    "ruff==0.17.8",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W: pycodestyle errors and warnings   F: pyflakes (unused imports, undefined names)
+# I: import sorting   B: bugbear (likely bugs)   UP: pyupgrade (modern syntax)
+# ASYNC: blocking calls inside async code (matters for FastAPI)   S: bandit security checks
+select = ["E", "W", "F", "I", "B", "UP", "ASYNC", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# `assert` is how pytest tests check things; S101 would flag every test.
+"tests/**" = ["S101"]

@@ -18,7 +18,9 @@
 - [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
 - [x] API "hello" that reads from Postgres (FastAPI + Uvicorn, multi-stage Dockerfile, ADRs 0006-0008)
 - [x] Web "hello" that calls the API (Vite + React + TS, nginx `/api` proxy, ADRs 0009-0010). **P0 checkpoint met:** `docker compose up` → http://localhost:8080 shows data read from Postgres via the API
-- [ ] CI: lint + tests on PR; pre-commit hooks
+- [x] Pre-commit hooks: hygiene + secrets, Ruff, oxlint (ADRs 0011-0013)
+- [x] CI workflow written (`.github/workflows/ci.yml`): pre-commit, api-tests, web, compose-smoke; each job rehearsed locally
+- [ ] CI green on a real PR into `develop` (needs push + PR)
 - [ ] Write `docs/learning/phase-0.md`
 
 ## Open questions

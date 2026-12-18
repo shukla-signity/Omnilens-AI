@@ -17,3 +17,6 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0008](0008-asgi-server-uvicorn.md) | ASGI server: Uvicorn | P0 | Accepted |
 | [0009](0009-same-origin-api-proxy.md) | Browser → API: same-origin `/api` proxy (Vite dev proxy + nginx) | P0 | Accepted |
 | [0010](0010-node-package-manager-npm.md) | Node package manager: npm | P0 | Accepted |
+| [0011](0011-python-lint-format-ruff.md) | Python lint and format: Ruff | P0 | Accepted |
+| [0012](0012-web-lint-oxlint.md) | Web lint: oxlint | P0 | Accepted |
+| [0013](0013-git-hooks-pre-commit.md) | Git hook runner: pre-commit | P0 | Accepted |

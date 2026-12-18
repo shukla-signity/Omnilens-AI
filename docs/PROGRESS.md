@@ -1,6 +1,6 @@
 # Progress
 
-**Current phase:** P1 Thin RAG slice (branch `phase-1/thin-rag`)
+**Current phase:** P2 Document & video intelligence (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
 **Last updated:** 2026-12-18
 
 ## Done
@@ -23,8 +23,20 @@
 - [x] 8. CI updates, `docs/learning/phase-1.md` written
 - [ ] 9. Update `docs/ARCHITECTURE.md`, then open PR `phase-1/thin-rag` → `develop` (waiting for user to confirm commit and push)
 
+## P2 (in progress)
+- [x] ADRs 0021-0025 approved (Postgres queue, Docling, Gemini vision, faster-whisper, react-pdf)
+- [x] 1. Schema (migration 0002, 8 tests, up+down verified): chunk `kind`/`bbox`/`start_s`/`end_s`, `jobs` table
+- [ ] 2. Queue + worker service; upload returns 202; UI polls status
+- [ ] 3. Docling parsing (tables as markdown, bboxes)
+- [ ] 4. VLM figure descriptions and scanned pages
+- [ ] 5. bbox citations + react-pdf highlight
+- [ ] 6. Video: ffmpeg + faster-whisper, time-window chunks
+- [ ] 7. Video citations, player seeks
+- [ ] 8. Evals (table set, video set), measured
+- [ ] 9. CI, `docs/learning/phase-2.md`, ARCHITECTURE, PR
+
 ## Open questions
-- None yet.
+- P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
 ## Later (ideas, not in the current phase)
 - **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.

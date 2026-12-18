@@ -27,3 +27,8 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0018](0018-migrations-alembic.md) | Schema migrations: Alembic | P1 | Accepted |
 | [0019](0019-vector-search-pgvector-hnsw.md) | Vector search: pgvector Python package + HNSW index | P1 | Accepted |
 | [0020](0020-file-uploads-python-multipart.md) | File uploads: python-multipart | P1 | Accepted |
+| [0021](0021-job-queue-postgres-skip-locked.md) | Background jobs: hand-rolled Postgres queue (`SKIP LOCKED`) | P2 | Accepted |
+| [0022](0022-pdf-layout-docling.md) | PDF layout parsing: Docling | P2 | Accepted |
+| [0023](0023-vlm-gemini-flash-vision.md) | Figure understanding: Gemini Flash vision | P2 | Accepted |
+| [0024](0024-speech-to-text-faster-whisper.md) | Speech-to-text: faster-whisper `small` (local) | P2 | Accepted |
+| [0025](0025-web-pdf-viewer-react-pdf.md) | Web PDF viewer: react-pdf | P2 | Accepted |

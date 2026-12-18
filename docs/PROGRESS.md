@@ -17,7 +17,7 @@
 - [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
 - [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
 - [x] API "hello" that reads from Postgres (FastAPI + Uvicorn, multi-stage Dockerfile, ADRs 0006-0008)
-- [ ] Web "hello" that calls the API
+- [x] Web "hello" that calls the API (Vite + React + TS, nginx `/api` proxy, ADRs 0009-0010). **P0 checkpoint met:** `docker compose up` → http://localhost:8080 shows data read from Postgres via the API
 - [ ] CI: lint + tests on PR; pre-commit hooks
 - [ ] Write `docs/learning/phase-0.md`
 
@@ -25,4 +25,6 @@
 - None yet.
 
 ## Later (ideas, not in the current phase)
+- **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
+- **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.
 - **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.

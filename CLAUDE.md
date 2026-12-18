@@ -78,3 +78,5 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - **DB access:** SQLAlchemy 2.0 async + psycopg 3 (ADR 0006).
 - **Tests:** pytest + FastAPI TestClient on httpx2 (ADR 0007).
 - **API server:** Uvicorn (ADR 0008); API on host port 8000.
+- **Web → API:** browser calls `/api/*`; Vite dev proxy (local) or nginx (Compose) strips `/api` and forwards to the API (ADR 0009). Web on host port 8080.
+- **Node:** npm, Node version in `.nvmrc` (ADR 0010).

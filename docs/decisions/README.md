@@ -15,3 +15,5 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0006](0006-db-access-sqlalchemy-psycopg.md) | Database access: SQLAlchemy 2.0 (async) + psycopg 3 | P0 | Accepted |
 | [0007](0007-test-runner-pytest.md) | Test runner: pytest | P0 | Accepted |
 | [0008](0008-asgi-server-uvicorn.md) | ASGI server: Uvicorn | P0 | Accepted |
+| [0009](0009-same-origin-api-proxy.md) | Browser → API: same-origin `/api` proxy (Vite dev proxy + nginx) | P0 | Accepted |
+| [0010](0010-node-package-manager-npm.md) | Node package manager: npm | P0 | Accepted |

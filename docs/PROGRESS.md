@@ -14,7 +14,7 @@
 ## Next (P1)
 - [x] Concept primer, ADRs 0014-0020 (embeddings, LLM, PDF, streaming, Alembic, pgvector/HNSW, uploads)
 - [x] 1. Schema with Alembic (documents, chunks, HNSW index); migrations run on API container start
-- [ ] 2. PDF extraction + chunking (pure functions, tests)
+- [x] 2. PDF extraction + chunking (pure functions, 25 tests incl. mutation-checked chunker)
 - [ ] 3. Embeddings + `POST /documents` ingest
 - [ ] 4. Retrieval + `GET /search`
 - [ ] 5. LLM + `POST /ask` over SSE (needs a Gemini API key in `.env`)
@@ -29,3 +29,7 @@
 - **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
 - **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.
 - **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.
+- **P1 failures log (seed for `docs/learning/phase-1.md`; confirm with real evals before claiming).** Observed while building step 2:
+  - Tables flatten: `Item   Price   Qty` becomes `Item Price Qty`, so column alignment is gone and a number's meaning depends on its position. (P2: layout-aware parsing / vision model.)
+  - Pages with no extractable text (scans) produce zero chunks and are silently invisible to search. (P2: OCR / vision.) The ingest endpoint should at least report how many pages had no text.
+  - Hyphenated line breaks (`exam-\nple`) are not rejoined, so the word is split in the embedding input.

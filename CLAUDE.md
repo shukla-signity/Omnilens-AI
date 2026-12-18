@@ -69,4 +69,15 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - Planned (created in Phase 0 after decisions): `apps/api`, `apps/web`, `infra/`, `evals/`, `notebooks/`
 
 ## Conventions
-_Filled in as ADRs are approved. Nothing decided yet._
+- **Git flow:** branch `phase-N/<slug>` from `develop`; PR into `develop`; `develop` reaches `main` by its own PR.
+- **API:** FastAPI (ADR 0001).
+- **Web:** Vite + React + TypeScript single-page app; all logic stays in the API (ADR 0002).
+- **Python:** uv for Python version, venv, dependencies and `uv.lock` (ADR 0003).
+- **CI:** GitHub Actions (ADR 0004).
+- **Database:** Postgres 18 + pgvector via `pgvector/pgvector:0.8.7-pg18` (ADR 0005); host port 5434.
+- **DB access:** SQLAlchemy 2.0 async + psycopg 3 (ADR 0006).
+- **Tests:** pytest + FastAPI TestClient on httpx2 (ADR 0007).
+- **API server:** Uvicorn (ADR 0008); API on host port 8000.
+- **Web → API:** browser calls `/api/*`; Vite dev proxy (local) or nginx (Compose) strips `/api` and forwards to the API (ADR 0009). Web on host port 8080.
+- **Node:** npm, Node version in `.nvmrc` (ADR 0010).
+- **Lint/format:** Ruff for Python (ADR 0011), oxlint for web (ADR 0012); run via pre-commit hooks (ADR 0013) and in CI.

@@ -7,4 +7,16 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 ## Index
 | # | Decision | Phase | Status |
 |---|---|---|---|
-| _none yet_ | | | |
+| [0001](0001-api-framework-fastapi.md) | API framework: FastAPI | P0 | Accepted |
+| [0002](0002-web-framework-vite-react-ts.md) | Web framework: Vite + React + TypeScript | P0 | Accepted |
+| [0003](0003-python-tooling-uv.md) | Python tooling: uv | P0 | Accepted |
+| [0004](0004-ci-github-actions.md) | CI: GitHub Actions | P0 | Accepted |
+| [0005](0005-postgres-pgvector-image.md) | Database image: pgvector/pgvector:0.8.7-pg18 | P0 | Accepted |
+| [0006](0006-db-access-sqlalchemy-psycopg.md) | Database access: SQLAlchemy 2.0 (async) + psycopg 3 | P0 | Accepted |
+| [0007](0007-test-runner-pytest.md) | Test runner: pytest | P0 | Accepted |
+| [0008](0008-asgi-server-uvicorn.md) | ASGI server: Uvicorn | P0 | Accepted |
+| [0009](0009-same-origin-api-proxy.md) | Browser → API: same-origin `/api` proxy (Vite dev proxy + nginx) | P0 | Accepted |
+| [0010](0010-node-package-manager-npm.md) | Node package manager: npm | P0 | Accepted |
+| [0011](0011-python-lint-format-ruff.md) | Python lint and format: Ruff | P0 | Accepted |
+| [0012](0012-web-lint-oxlint.md) | Web lint: oxlint | P0 | Accepted |
+| [0013](0013-git-hooks-pre-commit.md) | Git hook runner: pre-commit | P0 | Accepted |

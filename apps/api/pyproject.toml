@@ -1,0 +1,40 @@
+[project]
+name = "omnilens-api"
+version = "0.1.0"
+description = "OmniLens AI backend API (FastAPI)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.3",
+    "psycopg[binary]>=3.3.10",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "pytest>=9.2.0",
+    "ruff==0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W: pycodestyle errors and warnings   F: pyflakes (unused imports, undefined names)
+# I: import sorting   B: bugbear (likely bugs)   UP: pyupgrade (modern syntax)
+# ASYNC: blocking calls inside async code (matters for FastAPI)   S: bandit security checks
+select = ["E", "W", "F", "I", "B", "UP", "ASYNC", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# `assert` is how pytest tests check things; S101 would flag every test.
+"tests/**" = ["S101"]

@@ -1,0 +1,39 @@
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# --- Node / web ---
+node_modules/
+apps/web/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# --- Notebooks ---
+.ipynb_checkpoints/
+
+# --- AI artifacts (large; download or regenerate, don't commit) ---
+models/
+*.safetensors
+*.gguf
+*.bin
+data/raw/
+
+# --- Editors / OS ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store

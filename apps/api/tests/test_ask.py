@@ -118,6 +118,17 @@ def test_llm_failure_mid_stream_sends_error_event_without_leaking_details(make_c
     assert "secret-detail" not in resp.text
 
 
+def test_unknown_model_404_gets_an_actionable_message(make_client):
+    class NotFound(Exception):
+        code = 404  # same attribute google-genai's ClientError carries
+
+    client = make_client(llm=FakeLLM(fail_after=0, error=NotFound("models/x is not found")))
+    upload(client, make_pdf([REFUND]), "a.pdf")
+    _, events = ask(client)
+    assert "GEMINI_MODEL" in events[-1][1]["message"]
+    assert "models/x" not in events[-1][1]["message"]
+
+
 def test_without_an_llm_ask_is_503_with_a_clear_message(make_client, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     resp = make_client().post("/ask", json={"question": "hi"})

@@ -101,9 +101,11 @@ async def ask(
             # Log the details server-side; send the client only a generic message, since
             # SDK errors can echo request details.
             log.exception("LLM stream failed")
-            yield _event(
-                "error", {"message": f"The language model call failed ({type(exc).__name__})."}
-            )
+            if getattr(exc, "code", None) == 404:
+                message = "The language model was not found: check GEMINI_MODEL in .env."
+            else:
+                message = f"The language model call failed ({type(exc).__name__})."
+            yield _event("error", {"message": message})
             return
 
         cited, invalid = check_citations("".join(parts), hits)

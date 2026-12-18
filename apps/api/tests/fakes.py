@@ -35,7 +35,13 @@ class FakeEmbedder:
 class FakeLLM:
     """Streams scripted fragments and records what it was asked. Never touches a network."""
 
-    def __init__(self, tokens: list[str] | None = None, fail_after: int | None = None) -> None:
+    def __init__(
+        self,
+        tokens: list[str] | None = None,
+        fail_after: int | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.error = error or RuntimeError("boom: secret-detail")
         self.tokens = tokens if tokens is not None else ["Hello ", "[page 1]."]
         self.fail_after = fail_after  # raise after yielding this many tokens
         self.calls: list[tuple[str, str]] = []  # (system, user) per call
@@ -44,7 +50,7 @@ class FakeLLM:
         self.calls.append((system, user))
         for i, t in enumerate(self.tokens):
             if self.fail_after is not None and i == self.fail_after:
-                raise RuntimeError("boom: secret-detail")
+                raise self.error
             yield t
         if self.fail_after is not None and self.fail_after >= len(self.tokens):
-            raise RuntimeError("boom: secret-detail")
+            raise self.error

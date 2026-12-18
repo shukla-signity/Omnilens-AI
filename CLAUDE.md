@@ -69,4 +69,8 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - Planned (created in Phase 0 after decisions): `apps/api`, `apps/web`, `infra/`, `evals/`, `notebooks/`
 
 ## Conventions
-_Filled in as ADRs are approved. Nothing decided yet._
+- **Git flow:** branch `phase-N/<slug>` from `develop`; PR into `develop`; `develop` reaches `main` by its own PR.
+- **API:** FastAPI (ADR 0001).
+- **Web:** Vite + React + TypeScript single-page app; all logic stays in the API (ADR 0002).
+- **Python:** uv for Python version, venv, dependencies and `uv.lock` (ADR 0003).
+- **CI:** GitHub Actions (ADR 0004).

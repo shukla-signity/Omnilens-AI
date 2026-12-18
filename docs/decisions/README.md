@@ -7,4 +7,7 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 ## Index
 | # | Decision | Phase | Status |
 |---|---|---|---|
-| _none yet_ | | | |
+| [0001](0001-api-framework-fastapi.md) | API framework: FastAPI | P0 | Accepted |
+| [0002](0002-web-framework-vite-react-ts.md) | Web framework: Vite + React + TypeScript | P0 | Accepted |
+| [0003](0003-python-tooling-uv.md) | Python tooling: uv | P0 | Accepted |
+| [0004](0004-ci-github-actions.md) | CI: GitHub Actions | P0 | Accepted |

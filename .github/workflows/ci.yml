@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2   # full tag: this action has no moving major tag (no `v10`)
       - run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
 
   api-tests:
@@ -52,7 +52,7 @@ jobs:
         working-directory: apps/api
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2   # full tag: this action has no moving major tag (no `v10`)
         with:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock

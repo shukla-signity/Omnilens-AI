@@ -14,7 +14,7 @@
 - [x] Decide: Python tooling → uv (ADR 0003)
 - [x] Decide: CI → GitHub Actions (ADR 0004)
 - [x] `git init`, create the GitHub repo, first commit
-- [ ] Monorepo folders + `.gitignore` + `.env.example`
+- [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
 - [ ] Docker Compose: Postgres + pgvector with healthcheck
 - [ ] API "hello" that reads from Postgres
 - [ ] Web "hello" that calls the API

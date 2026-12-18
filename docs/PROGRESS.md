@@ -13,7 +13,7 @@
 
 ## Next (P1)
 - [x] Concept primer, ADRs 0014-0020 (embeddings, LLM, PDF, streaming, Alembic, pgvector/HNSW, uploads)
-- [ ] 1. Schema with Alembic (documents, chunks, HNSW index)
+- [x] 1. Schema with Alembic (documents, chunks, HNSW index); migrations run on API container start
 - [ ] 2. PDF extraction + chunking (pure functions, tests)
 - [ ] 3. Embeddings + `POST /documents` ingest
 - [ ] 4. Retrieval + `GET /search`

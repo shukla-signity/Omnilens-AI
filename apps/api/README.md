@@ -10,4 +10,13 @@ uv run --env-file ../../.env pytest -v                               # tests
 uv run --env-file ../../.env uvicorn omnilens_api.main:app --reload  # dev server on :8000
 ```
 
+Database schema (Alembic, ADR 0018). The API container runs the first command on start; locally, run it yourself after `docker compose up -d db`:
+
+```bash
+uv run --env-file ../../.env alembic upgrade head      # apply all migrations
+uv run --env-file ../../.env alembic current           # which revision is the DB at?
+uv run --env-file ../../.env alembic downgrade -1      # undo the last migration
+uv run --env-file ../../.env alembic revision -m "what changed"   # new empty migration
+```
+
 Or run the whole stack in Docker from the repo root: `docker compose up -d --build`.

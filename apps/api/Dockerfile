@@ -42,8 +42,18 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 USER app
 WORKDIR /app
+
+# Alembic needs its config and migration scripts at runtime. They live outside src/,
+# so they are not part of the installed package and must be copied separately.
+COPY --chown=app:app alembic.ini ./
+COPY --chown=app:app migrations ./migrations
+
 EXPOSE 8000
 
 # 0.0.0.0: listen on all interfaces inside the container, so Docker's
 # port mapping can reach it (127.0.0.1 would only accept in-container calls).
-CMD ["uvicorn", "omnilens_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Migrate, then start the server. `exec` replaces the shell with Uvicorn so it becomes
+# PID 1 and receives SIGTERM from `docker compose stop` (a plain `&&` chain would not).
+# If the migration fails, `&&` stops here: the container exits instead of serving
+# an API whose tables don't match its code.
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn omnilens_api.main:app --host 0.0.0.0 --port 8000"]

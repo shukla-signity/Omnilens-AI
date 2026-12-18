@@ -15,7 +15,7 @@
 - [x] Decide: CI → GitHub Actions (ADR 0004)
 - [x] `git init`, create the GitHub repo, first commit
 - [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
-- [ ] Docker Compose: Postgres + pgvector with healthcheck
+- [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
 - [ ] API "hello" that reads from Postgres
 - [ ] Web "hello" that calls the API
 - [ ] CI: lint + tests on PR; pre-commit hooks

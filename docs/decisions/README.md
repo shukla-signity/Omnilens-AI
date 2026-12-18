@@ -11,3 +11,4 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0002](0002-web-framework-vite-react-ts.md) | Web framework: Vite + React + TypeScript | P0 | Accepted |
 | [0003](0003-python-tooling-uv.md) | Python tooling: uv | P0 | Accepted |
 | [0004](0004-ci-github-actions.md) | CI: GitHub Actions | P0 | Accepted |
+| [0005](0005-postgres-pgvector-image.md) | Database image: pgvector/pgvector:0.8.7-pg18 | P0 | Accepted |

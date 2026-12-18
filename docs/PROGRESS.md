@@ -1,29 +1,26 @@
 # Progress
 
-**Current phase:** P0 Foundations (wrap-up; P0 merged to `develop` in PR #2, CI fix on `phase-0/fix-ci-setup-uv`)
+**Current phase:** P1 Thin RAG slice (branch `phase-1/thin-rag`)
 **Last updated:** 2026-12-18
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
 - [x] `CLAUDE.md`, `ROADMAP.md`, `ARCHITECTURE.md`, ADR and learning templates written
 
-## Next (P0)
-- [x] Concept primer: monorepo, Docker Compose, CI
-- [x] Decide: API framework → FastAPI (ADR 0001)
-- [x] Decide: web framework → Vite + React + TS (ADR 0002)
-- [x] Decide: Python tooling → uv (ADR 0003)
-- [x] Decide: CI → GitHub Actions (ADR 0004)
-- [x] `git init`, create the GitHub repo, first commit
-- [x] Monorepo folders + `.gitignore` + `.env.example` + `.nvmrc`
-- [x] Docker Compose: Postgres + pgvector with healthcheck (ADR 0005, host port 5434)
-- [x] API "hello" that reads from Postgres (FastAPI + Uvicorn, multi-stage Dockerfile, ADRs 0006-0008)
-- [x] Web "hello" that calls the API (Vite + React + TS, nginx `/api` proxy, ADRs 0009-0010). **P0 checkpoint met:** `docker compose up` → http://localhost:8080 shows data read from Postgres via the API
-- [x] Pre-commit hooks: hygiene + secrets, Ruff, oxlint (ADRs 0011-0013)
-- [x] CI workflow written (`.github/workflows/ci.yml`): pre-commit, api-tests, web, compose-smoke; each job rehearsed locally
-- [x] Pushed and merged: PR #2 `phase-0/foundations` → `develop`
-- [ ] CI green on GitHub: PR #2 had `pre-commit` and `api-tests` red (`astral-sh/setup-uv@v10` doesn't exist); fixed by pinning `v10.4.2`, needs a PR
-- [ ] Branch protection on `develop` (require CI to pass before merge)
-- [x] Write `docs/learning/phase-0.md`
+## P0 (complete, merged in PRs #2 and #3; notes in `docs/learning/phase-0.md`)
+- [x] Everything on the P0 checklist, CI green on `develop`
+- [ ] Optional: branch protection on `develop` (require the 4 CI checks)
+
+## Next (P1)
+- [x] Concept primer, ADRs 0014-0020 (embeddings, LLM, PDF, streaming, Alembic, pgvector/HNSW, uploads)
+- [ ] 1. Schema with Alembic (documents, chunks, HNSW index)
+- [ ] 2. PDF extraction + chunking (pure functions, tests)
+- [ ] 3. Embeddings + `POST /documents` ingest
+- [ ] 4. Retrieval + `GET /search`
+- [ ] 5. LLM + `POST /ask` over SSE (needs a Gemini API key in `.env`)
+- [ ] 6. Web UI: upload, ask, streamed answer, sources
+- [ ] 7. Evals: golden questions, hit@k / MRR / latency; failures log
+- [ ] 8. CI updates, `docs/learning/phase-1.md`, PR into `develop`
 
 ## Open questions
 - None yet.

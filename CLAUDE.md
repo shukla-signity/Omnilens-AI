@@ -81,3 +81,11 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - **Web → API:** browser calls `/api/*`; Vite dev proxy (local) or nginx (Compose) strips `/api` and forwards to the API (ADR 0009). Web on host port 8080.
 - **Node:** npm, Node version in `.nvmrc` (ADR 0010).
 - **Lint/format:** Ruff for Python (ADR 0011), oxlint for web (ADR 0012); run via pre-commit hooks (ADR 0013) and in CI.
+- **Embeddings:** fastembed + `BAAI/bge-small-en-v1.5`, 384-dim, local (ADR 0014). Chunks use `passage_embed`, questions use `query_embed`.
+- **LLM:** Gemini Flash via `google-genai`, behind our `LLMProvider` interface (ADR 0015). Key and model name in `.env` only.
+- **PDF text:** pypdf (ADR 0016).
+- **Streaming:** SSE over `fetch` (ADR 0017); nginx `/api/ask` has buffering off.
+- **Migrations:** Alembic; API container runs `alembic upgrade head` on start (ADR 0018).
+- **Vectors:** `pgvector` Python package, HNSW index with cosine distance (ADR 0019).
+- **Uploads:** python-multipart (ADR 0020).
+- **Tests never call real models or the LLM:** use `FakeEmbedder` / `FakeLLM` via dependency overrides.

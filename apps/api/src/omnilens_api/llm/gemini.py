@@ -10,7 +10,10 @@ class GeminiProvider:
     def __init__(self, api_key: str, model: str, client: genai.Client | None = None) -> None:
         self._model = model
         # `client` is injectable so a unit test can use a fake and never touch the network.
-        self._client = client or genai.Client(api_key=api_key)
+        # The timeout (ms) turns a stalled request into an error event instead of a hung page.
+        self._client = client or genai.Client(
+            api_key=api_key, http_options=types.HttpOptions(timeout=60_000)
+        )
 
     async def stream(self, system: str, user: str) -> AsyncIterator[str]:
         config = types.GenerateContentConfig(

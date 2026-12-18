@@ -1,0 +1,3 @@
+{"question": "What is the refund window for unused items?", "pages": [1], "filename": "my-document.pdf"}
+{"question": "Which section describes the warranty exclusions?", "pages": [3, 4], "filename": "my-document.pdf"}
+{"question": "A question the document cannot answer (use pages: [] to test 'I don't know')", "pages": [], "filename": "my-document.pdf"}

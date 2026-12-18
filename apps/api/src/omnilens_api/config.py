@@ -38,4 +38,4 @@ def gemini_api_key() -> str | None:
 def gemini_model() -> str:
     # A stable model name that exists on this API version (checked with models.list()).
     # "gemini-flash-latest" (missing) and "gemini-2.5-flash" (retired for new users) gave 404.
-    return os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash"
+    return os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"

@@ -58,6 +58,9 @@ def test_sources_event_carries_page_filename_and_text(ask_client):
     assert sources[0]["n"] == 1
     assert sources[0]["page_number"] == 1
     assert sources[0]["filename"] == "policies.pdf"
+    # Location fields for the viewer (pypdf baseline: no box).
+    assert sources[0]["kind"] == "text"
+    assert sources[0]["bbox"] is None
     assert "Refund policy" in sources[0]["content"]
     assert len(sources) == 2  # only two chunks exist, k=5 returns what there is
 

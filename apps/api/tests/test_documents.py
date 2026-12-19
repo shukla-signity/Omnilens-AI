@@ -117,3 +117,35 @@ def test_list_documents_with_status_and_chunk_counts(client):
 
 def test_list_is_empty_on_a_fresh_database(client):
     assert client.get("/documents").json() == []
+
+
+def test_file_endpoint_serves_the_original_pdf_inline(client):
+    data = make_pdf(["Hello viewer."])
+    doc_id = upload(client, data, "report.pdf").json()["id"]
+    resp = client.get(f"/documents/{doc_id}/file")
+    assert resp.status_code == 200
+    assert resp.content == data
+    assert resp.headers["content-type"] == "application/pdf"
+    assert resp.headers["content-disposition"].startswith("inline")
+    assert "report.pdf" in resp.headers["content-disposition"]
+    assert resp.headers["accept-ranges"] == "bytes"
+
+
+def test_file_endpoint_answers_range_requests_with_206(client):
+    # pdf.js (and later the video player) ask for byte ranges instead of the whole file.
+    data = make_pdf(["Hello viewer."])
+    doc_id = upload(client, data, "report.pdf").json()["id"]
+    resp = client.get(f"/documents/{doc_id}/file", headers={"Range": "bytes=0-9"})
+    assert resp.status_code == 206
+    assert resp.content == data[:10]
+    assert resp.headers["content-range"] == f"bytes 0-9/{len(data)}"
+
+
+def test_file_endpoint_404s(client, uploads):
+    assert client.get("/documents/999/file").status_code == 404
+    doc_id = upload(client, make_pdf(["x"]), "gone.pdf").json()["id"]
+    for f in uploads.iterdir():
+        f.unlink()
+    resp = client.get(f"/documents/{doc_id}/file")
+    assert resp.status_code == 404
+    assert "missing" in resp.json()["detail"]

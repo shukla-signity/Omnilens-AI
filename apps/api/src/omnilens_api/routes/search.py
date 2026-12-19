@@ -22,6 +22,8 @@ class HitOut(BaseModel):
     chunk_index: int
     distance: float
     content: str
+    kind: str
+    bbox: dict[str, float] | None  # page fractions, top-left origin; None = location unknown
 
 
 class SearchOut(BaseModel):

@@ -57,6 +57,9 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
 
 // ---- Asking (SSE over fetch, ADR 0017) -------------------------------------
 
+// Region on the page as fractions (0..1) of its width/height, origin top-left.
+export type BBox = { l: number; t: number; r: number; b: number }
+
 export type Source = {
   n: number
   chunk_id: number
@@ -65,6 +68,8 @@ export type Source = {
   page_number: number
   distance: number
   content: string
+  kind: 'text' | 'table' | 'figure' | 'scan' | 'transcript'
+  bbox: BBox | null // null when the parser could not tell where it was
 }
 
 export type Timings = { retrieve: number; ttft: number | null; total: number }

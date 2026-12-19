@@ -1,4 +1,7 @@
-"""Upload a PDF (queued for the worker), check its status, list documents (ADRs 0020, 0021)."""
+"""Upload a PDF (queued for the worker), check its status, list documents, serve the original.
+
+ADRs 0020, 0021, 0025.
+"""
 
 import asyncio
 import hashlib
@@ -6,6 +9,7 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -125,3 +129,33 @@ async def get_document(document_id: int, conn: Conn) -> DocumentOut:
     if row is None:
         raise HTTPException(404, "No such document")
     return DocumentOut(**row._mapping)
+
+
+@router.get("/{document_id}/file")
+async def get_document_file(document_id: int, request: Request, conn: Conn) -> FileResponse:
+    """The original uploaded bytes, for the in-browser viewer (react-pdf, ADR 0025).
+
+    The path on disk comes from the stored sha256, never from anything the client sent, so
+    there is no way to ask for a file outside the uploads directory. FileResponse supports
+    HTTP Range requests (206 Partial Content), which pdf.js uses to fetch only the parts of
+    a large PDF it needs, and which the video player will need in step 7.
+    """
+    row = (
+        await conn.execute(
+            text("SELECT filename, sha256 FROM documents WHERE id = :id"), {"id": document_id}
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(404, "No such document")
+    path = original_path(request.app.state.uploads_dir, row.sha256)
+    if not path.is_file():
+        raise HTTPException(404, "The original file is missing from storage")
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=row.filename,
+        # inline = show it in the browser; attachment would force a download.
+        content_disposition_type="inline",
+        # Same bytes forever (the name IS the content hash), so the browser may cache it.
+        headers={"Cache-Control": "private, max-age=86400"},
+    )

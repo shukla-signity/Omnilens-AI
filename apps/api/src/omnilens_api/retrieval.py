@@ -13,7 +13,7 @@ EF_SEARCH = 40
 
 _SELECT = """
     WITH nearest AS (
-        SELECT id, document_id, page_number, chunk_index, content,
+        SELECT id, document_id, page_number, chunk_index, content, kind, bbox,
                embedding <=> CAST(:query AS vector) AS distance
         FROM chunks
         {where}
@@ -35,6 +35,10 @@ class Hit:
     chunk_index: int
     content: str
     distance: float  # cosine distance: 0 = same direction, 1 = unrelated, 2 = opposite
+    kind: str = "text"  # text | table | figure | scan | transcript
+    # Where on the page the chunk came from: {"l","t","r","b"} as fractions of the page
+    # (0..1, origin top-left), or None when the parser could not tell (pypdf baseline).
+    bbox: dict[str, float] | None = None
 
 
 async def search(
@@ -73,6 +77,8 @@ async def search(
             chunk_index=r.chunk_index,
             content=r.content,
             distance=float(r.distance),
+            kind=r.kind,
+            bbox=r.bbox,  # psycopg decodes jsonb into a dict for us
         )
         for r in rows
     ]

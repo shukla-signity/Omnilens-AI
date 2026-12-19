@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   ask,
   listDocuments,
@@ -8,6 +8,10 @@ import {
   type Source,
   type Timings,
 } from './api'
+
+// pdf.js is large (~0.6 MB of JS plus its worker). Loading it lazily keeps it out of the
+// first page load: the browser fetches it the first time a source is opened.
+const PdfViewer = lazy(() => import('./PdfViewer').then((m) => ({ default: m.PdfViewer })))
 
 type Answer = {
   question: string
@@ -22,17 +26,26 @@ type Answer = {
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** Turn "[page 3]" in the answer into a highlighted badge; everything else stays text. */
-function renderAnswer(text: string) {
-  return text.split(/(\[pages?\s+\d+(?:\s*(?:[,\-–&]|and)\s*\d+)*\])/i).map((part, i) =>
-    /^\[pages?\s/i.test(part) ? (
+/**
+ * Turn "[page 3]" in the answer into a badge; everything else stays text. A badge whose page
+ * matches a retrieved source becomes a button that opens that source in the viewer.
+ */
+function renderAnswer(text: string, sources: Source[], open: (s: Source) => void) {
+  return text.split(/(\[pages?\s+\d+(?:\s*(?:[,\-–&]|and)\s*\d+)*\])/i).map((part, i) => {
+    if (!/^\[pages?\s/i.test(part)) return part
+    const page = Number(part.match(/\d+/)?.[0])
+    // Sources arrive nearest first, so the first match is the best chunk on that page.
+    const source = sources.find((s) => s.page_number === page)
+    return source ? (
+      <button key={i} type="button" className="cite" onClick={() => open(source)}>
+        {part}
+      </button>
+    ) : (
       <mark key={i} className="cite">
         {part}
       </mark>
-    ) : (
-      part
-    ),
-  )
+    )
+  })
 }
 
 function App() {
@@ -44,6 +57,7 @@ function App() {
   const [scope, setScope] = useState<number | null>(null) // null = all documents
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
+  const [viewing, setViewing] = useState<Source | null>(null) // source shown in the PDF viewer
   const abortRef = useRef<AbortController | null>(null)
 
   async function refreshDocs() {
@@ -101,6 +115,7 @@ function App() {
     const controller = new AbortController()
     abortRef.current = controller
     setAnswer({ question: q, text: '', sources: [], status: 'streaming', cited: [], invalid: [] })
+    setViewing(null)
     try {
       for await (const ev of ask(q, scope, controller.signal)) {
         setAnswer((a) => (a ? apply(a, ev) : a))
@@ -118,7 +133,8 @@ function App() {
   }
 
   return (
-    <main>
+    <main className={viewing ? 'with-viewer' : ''}>
+      <div className="content">
       <h1>OmniLens AI</h1>
 
       <section>
@@ -200,7 +216,7 @@ function App() {
           <article className="answer">
             <h3>{answer.question}</h3>
             <p className="answer-text">
-              {renderAnswer(answer.text)}
+              {renderAnswer(answer.text, answer.sources, setViewing)}
               {answer.status === 'streaming' && <span className="cursor">▍</span>}
             </p>
             {answer.status === 'error' && (
@@ -225,11 +241,22 @@ function App() {
                 <summary>Sources ({answer.sources.length})</summary>
                 <ol className="sources">
                   {answer.sources.map((s) => (
-                    <li key={s.chunk_id} className={answer.cited.includes(s.page_number) ? 'cited' : ''}>
+                    <li
+                      key={s.chunk_id}
+                      className={[
+                        answer.cited.includes(s.page_number) ? 'cited' : '',
+                        viewing?.chunk_id === s.chunk_id ? 'viewing' : '',
+                      ].join(' ')}
+                    >
                       <strong>
                         {s.filename}, page {s.page_number}
                       </strong>{' '}
-                      <span className="muted">distance {s.distance}</span>
+                      <span className="muted">
+                        {s.kind} · distance {s.distance}
+                      </span>{' '}
+                      <button type="button" className="link" onClick={() => setViewing(s)}>
+                        {s.bbox ? 'Show region' : 'Show page'}
+                      </button>
                       <p>{s.content}</p>
                     </li>
                   ))}
@@ -239,6 +266,13 @@ function App() {
           </article>
         )}
       </section>
+      </div>
+
+      {viewing && (
+        <Suspense fallback={<aside className="viewer muted">Loading viewer…</aside>}>
+          <PdfViewer key={viewing.chunk_id} source={viewing} onClose={() => setViewing(null)} />
+        </Suspense>
+      )}
     </main>
   )
 }

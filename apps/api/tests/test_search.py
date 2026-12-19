@@ -114,3 +114,27 @@ def test_filtered_search_still_finds_a_small_document_next_to_a_huge_one(client,
     ).json()["hits"]
     assert len(hits) == 5
     assert {h["document_id"] for h in hits} == {small_id}
+
+
+def test_hits_carry_kind_and_no_bbox_for_the_pypdf_baseline(client, three_topics):
+    # The default test parser is pypdf: whole-page text, no layout, so no box.
+    hit = client.get("/search", params={"q": "refund"}).json()["hits"][0]
+    assert hit["kind"] == "text"
+    assert hit["bbox"] is None
+
+
+def test_hits_return_the_stored_bbox_and_kind(client, db):
+    """A table chunk keeps its region, so the viewer can outline exactly that table."""
+    embedder = FakeEmbedder()
+    db.execute("INSERT INTO documents (filename, sha256, page_count) VALUES ('t.pdf', 'x', 3)")
+    content = "| Plan | Price |\n|---|---|\n| Pro | 20 |"
+    vec = "[" + ",".join(map(str, embedder.embed_passages([content])[0])) + "]"
+    db.execute(
+        "INSERT INTO chunks (document_id, page_number, chunk_index, content, kind, bbox,"
+        " embedding) VALUES (1, 3, 0, %s, 'table', %s::jsonb, %s::vector)",
+        (content, '{"l": 0.1, "t": 0.25, "r": 0.9, "b": 0.5}', vec),
+    )
+    hit = client.get("/search", params={"q": content}).json()["hits"][0]
+    assert hit["kind"] == "table"
+    assert hit["page_number"] == 3
+    assert hit["bbox"] == {"l": 0.1, "t": 0.25, "r": 0.9, "b": 0.5}

@@ -70,6 +70,9 @@ async def ask(
             "page_number": h.page_number,
             "distance": round(h.distance, 4),
             "content": h.content,
+            # The viewer uses these to open the page and outline the exact region.
+            "kind": h.kind,
+            "bbox": h.bbox,
         }
         for i, h in enumerate(hits, start=1)
     ]

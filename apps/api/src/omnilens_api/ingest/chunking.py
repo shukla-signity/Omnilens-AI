@@ -146,6 +146,7 @@ def chunk_blocks(
     """Turn layout blocks into chunks.
 
     - A chunk never crosses a page (one page to cite).
+    - Figure and scan descriptions (from the vision model) are chunks of their own kind.
     - A table is its own chunk (split between rows if huge), never merged with prose.
     - Neighbouring paragraphs are grouped up to `max_chars`; a chunk's box is the union of
       its paragraphs' boxes. Paragraph boundaries are natural cuts, so no overlap is used
@@ -174,6 +175,12 @@ def chunk_blocks(
             flush()
             for piece in _split_table(_compact_table(block.text), max_chars):
                 emit(block.page_number, piece, "table", block.bbox)
+        elif block.kind in ("figure", "scan"):
+            # Machine-written text from the vision model. Its own chunk(s), never merged with
+            # extracted prose, so the UI can label it and a wrong description stays contained.
+            flush()
+            for piece in chunk_text(block.text, max_chars, overlap):
+                emit(block.page_number, piece, block.kind, block.bbox)
         elif len(block.text) > max_chars:
             flush()
             for piece in chunk_text(block.text, max_chars, overlap):

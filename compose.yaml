@@ -65,6 +65,10 @@ services:
       target: worker
     environment:
       PDF_PARSER: ${PDF_PARSER:-docling}   # `pypdf` = the light P1 baseline
+      # Vision model for figures and scanned pages (ADR 0023). Empty key = those are skipped.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      MAX_VLM_CALLS: ${MAX_VLM_CALLS:-20}   # per document: protects the free-tier quota
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     volumes:
       - models:/models      # same embedding-model cache as the API

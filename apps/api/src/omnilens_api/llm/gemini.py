@@ -15,6 +15,16 @@ class GeminiProvider:
             api_key=api_key, http_options=types.HttpOptions(timeout=60_000)
         )
 
+    async def describe_image(self, image: bytes, prompt: str, mime_type: str = "image/png") -> str:
+        """One image + one instruction in, plain text out (ADR 0023)."""
+        response = await self._client.aio.models.generate_content(
+            model=self._model,
+            contents=[types.Part.from_bytes(data=image, mime_type=mime_type), prompt],
+            # Temperature 0: a transcription should be the same every time, not creative.
+            config=types.GenerateContentConfig(temperature=0.0),
+        )
+        return (response.text or "").strip()
+
     async def stream(self, system: str, user: str) -> AsyncIterator[str]:
         config = types.GenerateContentConfig(
             system_instruction=system,

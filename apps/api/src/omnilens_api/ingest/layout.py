@@ -24,9 +24,12 @@ BBox = tuple[float, float, float, float]
 @dataclass(frozen=True)
 class Block:
     page_number: int  # 1-based
-    kind: Literal["text", "table"]
-    text: str  # paragraph text, or the table as markdown
+    # text/table: extracted by the parser. figure: a picture; scan: a whole page with no text
+    # layer. The last two carry an `image` and get their `text` from the vision model.
+    kind: Literal["text", "table", "figure", "scan"]
+    text: str  # paragraph text, or the table as markdown; "" until the vision model fills it
     bbox: BBox | None  # None when the parser cannot say where it was
+    image: bytes | None = None  # PNG bytes, only for figure/scan blocks awaiting a description
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,49 @@ def bbox_to_fractions(
     )
 
 
+MIN_FIGURE_AREA = 0.03  # a picture must cover at least 3% of the page to be worth a call
+FIGURE_PADDING = 0.04  # margin added around a figure's box, as a fraction of the page size
+
+
+def _png(pil_image) -> bytes:
+    buf = io.BytesIO()
+    pil_image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def render_region(data: bytes, page_number: int, bbox: BBox, pad: float, scale: float = 2.0):
+    """PNG of one region of a page (fractions, top-left origin) plus `pad` of margin each side."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(data)
+    try:
+        image = pdf[page_number - 1].render(scale=scale).to_pil()
+    finally:
+        pdf.close()
+    w, h = image.size
+    left, top, right, bottom = bbox
+    box = (
+        int(max(left - pad, 0.0) * w),
+        int(max(top - pad, 0.0) * h),
+        int(min(right + pad, 1.0) * w),
+        int(min(bottom + pad, 1.0) * h),
+    )
+    return _png(image.crop(box))
+
+
+def render_pages(data: bytes, page_numbers: list[int], scale: float = 2.0):
+    """Render whole PDF pages to PNG (pypdfium2 ships with Docling). scale 2 = 144 dpi."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(data)
+    try:
+        for n in page_numbers:
+            page = pdf[n - 1]  # pypdfium2 pages are 0-based; ours are 1-based
+            yield n, _png(page.render(scale=scale).to_pil())
+    finally:
+        pdf.close()
+
+
 class PypdfParser:
     """P1 behaviour: plain text, one block per page."""
 
@@ -104,7 +150,7 @@ class DoclingParser:
     def parse(self, data: bytes) -> ParsedPdf:
         from docling.datamodel.base_models import DocumentStream
         from docling.exceptions import ConversionError
-        from docling_core.types.doc import TableItem
+        from docling_core.types.doc import PictureItem, TableItem
 
         try:
             result = self._converter.convert(
@@ -124,6 +170,16 @@ class DoclingParser:
             bbox = bbox_to_fractions(
                 box.l, box.t, box.r, box.b, box.coord_origin.name, page.size.width, page.size.height
             )
+            if isinstance(item, PictureItem):
+                # Logos and icons are noise: only keep pictures big enough to carry content.
+                area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+                if area >= MIN_FIGURE_AREA:
+                    # Not Docling's own crop: its box was tight enough to cut a chart's title
+                    # off (the model then described "values" with no idea they were revenue).
+                    # Crop the rendered page with a margin around the box instead.
+                    png = render_region(data, prov.page_no, bbox, FIGURE_PADDING)
+                    blocks.append(Block(prov.page_no, "figure", "", bbox, png))
+                continue
             if isinstance(item, TableItem):
                 text = item.export_to_markdown(doc)
                 kind = "table"
@@ -132,4 +188,15 @@ class DoclingParser:
                 kind = "text"
             if text.strip():
                 blocks.append(Block(prov.page_no, kind, text.strip(), bbox))
+
+        # A page with no text at all is a scan (or a picture of a page). Docling OCR is off,
+        # so render the whole page and let the vision model read it; the figures on that page
+        # are covered by the same transcription, so drop them to avoid describing twice.
+        text_pages = {b.page_number for b in blocks if b.kind in ("text", "table")}
+        scanned = [p for p in sorted(doc.pages) if p not in text_pages]
+        if scanned:
+            blocks = [b for b in blocks if b.page_number not in scanned]
+            for page_no, png in render_pages(data, scanned):
+                blocks.append(Block(page_no, "scan", "", None, png))
+            blocks.sort(key=lambda b: b.page_number)  # stable: keeps reading order per page
         return ParsedPdf(len(doc.pages), blocks)

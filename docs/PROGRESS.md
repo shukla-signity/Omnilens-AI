@@ -28,7 +28,7 @@
 - [x] 1. Schema (migration 0002, 8 tests, up+down verified): chunk `kind`/`bbox`/`start_s`/`end_s`, `jobs` table
 - [x] 2. Queue + worker service; upload returns 202; UI polls status (`jobs.py`, `worker.py`, `ingest/pipeline.py`; 102 tests; end-to-end checked through nginx). Known loss: the P1 "empty pages" count in the upload response is gone (now only in the worker log) until Docling/VLM make scans searchable in steps 3-4
 - [x] 3. Docling parsing: tables as markdown + bboxes (`ingest/layout.py`, `chunk_blocks`; 115 tests + 4 real-Docling integration tests; worker image has CPU torch + fonts; ~4.9 s/page warm, measured on a 1-page PDF only, benchmark a real PDF in step 8)
-- [ ] 4. VLM figure descriptions and scanned pages
+- [x] 4. VLM figure descriptions and scanned pages (`ingest/vision.py`, migration 0003 adds chunk kind `scan`; 129 tests + 7 real-Docling integration tests; checked live with Gemini on a scan and a chart)
 - [ ] 5. bbox citations + react-pdf highlight
 - [ ] 6. Video: ffmpeg + faster-whisper, time-window chunks
 - [ ] 7. Video citations, player seeks
@@ -39,7 +39,9 @@
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
 ## Later (ideas, not in the current phase)
-- **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
+- **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). **It bit on 2026-12-19** (rebuilding api + worker gave the API a new IP). Fix now due: `resolver 127.0.0.11` + a variable in `proxy_pass`.
+- **P2: vision retry cost.** A job that fails on a vision quota error re-runs Docling and the vision calls that already succeeded. Cache descriptions per (document, image hash) if the free-tier quota makes this hurt.
+- **P2: figure context.** Pass the paragraph before a figure to the vision model so "see the chart below" ties to the description. Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
 - **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.
 - **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.
 - **P1 failures log (seed for `docs/learning/phase-1.md`; confirm with real evals before claiming).** Observed while building step 2:

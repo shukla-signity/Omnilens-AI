@@ -49,3 +49,38 @@ def test_chunks_separate_prose_from_the_table(parsed):
     assert kinds.count("table") == 1
     assert any("Shipping takes five business days" in c.content for c in chunks)
     assert all(c.bbox is not None for c in chunks)
+
+
+def test_a_scanned_page_becomes_a_scan_block_with_an_image():
+    from pdf_factory import make_scanned_pdf
+
+    parsed = DoclingParser.load().parse(
+        make_scanned_pdf(["Refund policy", "Items may be returned within 30 days."])
+    )
+    assert parsed.page_count == 1
+    (block,) = parsed.blocks
+    assert block.kind == "scan" and block.page_number == 1
+    assert block.text == ""  # filled in later by the vision model
+    assert block.image is not None and block.image.startswith(b"\x89PNG")
+
+
+def test_the_text_pdf_has_no_scan_or_figure_blocks(parsed):
+    assert {b.kind for b in parsed.blocks} == {"text", "table"}
+    assert all(b.image is None for b in parsed.blocks)
+
+
+def test_an_embedded_chart_becomes_a_figure_block_with_margin_around_it():
+    import io
+
+    from pdf_factory import make_figure_pdf
+    from PIL import Image
+
+    parsed = DoclingParser.load().parse(make_figure_pdf())
+    (figure,) = [b for b in parsed.blocks if b.kind == "figure"]
+    assert figure.image is not None and figure.image.startswith(b"\x89PNG")
+    left, top, right, bottom = figure.bbox
+    width, height = Image.open(io.BytesIO(figure.image)).size
+    # The crop is the box PLUS a margin on every side, so it is larger than the box itself:
+    # 2x render scale of a 612x792 pt page.
+    assert width > (right - left) * 612 * 2 and height > (bottom - top) * 792 * 2
+    assert {b.kind for b in parsed.blocks} == {"text", "figure"}

@@ -18,6 +18,8 @@ from omnilens_api.embeddings import EMBEDDING_DIM, Embedder
 from omnilens_api.ingest.chunking import chunk_blocks
 from omnilens_api.ingest.layout import PdfParser
 from omnilens_api.ingest.pdf import PdfError
+from omnilens_api.ingest.vision import describe_blocks
+from omnilens_api.llm.base import LLMProvider
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +52,8 @@ async def ingest_pdf(
     parser: PdfParser,
     uploads: Path,
     document_id: int,
+    llm: LLMProvider | None = None,
+    max_vlm_calls: int = 20,
 ) -> dict[str, float]:
     """Extract, chunk, embed and store one PDF. Safe to run twice (idempotent).
 
@@ -77,12 +81,16 @@ async def ingest_pdf(
         parsed = await asyncio.to_thread(parser.parse, data)
     except PdfError as exc:
         raise PermanentIngestError(str(exc)) from exc
-    chunks = chunk_blocks(parsed.blocks)
     extract_ms = _ms(t)
+
+    # Figures and scanned pages arrive as images: the vision model turns them into text.
+    t = time.perf_counter()
+    blocks, vision = await describe_blocks(parsed.blocks, llm, max_vlm_calls)
+    vision_ms = _ms(t)
+    chunks = chunk_blocks(blocks)
     if not chunks:
-        raise PermanentIngestError(
-            "No extractable text in this PDF (scanned pages need OCR; coming in P2 step 4)"
-        )
+        hint = "" if llm else " (no vision model configured: set GEMINI_API_KEY to read scans)"
+        raise PermanentIngestError(f"No extractable text in this PDF{hint}")
 
     t = time.perf_counter()
     vectors = await asyncio.to_thread(embedder.embed_passages, [c.content for c in chunks])
@@ -122,14 +130,18 @@ async def ingest_pdf(
         {"id": document_id, "pages": parsed.page_count},
     )
     await conn.commit()  # chunks and 'ready' become visible together, or not at all
-    timings = {"extract_chunk": extract_ms, "embed": embed_ms, "store": _ms(t)}
+    timings = {"extract": extract_ms, "vision": vision_ms, "embed": embed_ms, "store": _ms(t)}
     log.info(
-        "ingested document=%s pages=%s chunks=%s tables=%s pages_without_text=%s timings_ms=%s",
+        "ingested document=%s pages=%s chunks=%s tables=%s figures=%s scans=%s "
+        "pages_without_text=%s vision=%s timings_ms=%s",
         document_id,
         parsed.page_count,
         len(chunks),
         sum(1 for c in chunks if c.kind == "table"),
-        parsed.page_count - len({b.page_number for b in parsed.blocks}),
+        sum(1 for c in chunks if c.kind == "figure"),
+        sum(1 for c in chunks if c.kind == "scan"),
+        parsed.page_count - len({c.page_number for c in chunks}),
+        vision,
         timings,
     )
     return timings

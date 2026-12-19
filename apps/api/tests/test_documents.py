@@ -83,7 +83,7 @@ def test_pdf_without_any_text_fails_with_a_helpful_message(client):
     ingest_pending(client)
     doc = client.get(f"/documents/{doc_id}").json()
     assert doc["status"] == "failed"
-    assert "OCR" in doc["error"]
+    assert "No extractable text" in doc["error"]
 
 
 def test_oversized_upload_is_rejected(make_client, db):

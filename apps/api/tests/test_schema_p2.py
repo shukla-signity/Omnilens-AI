@@ -76,3 +76,8 @@ def test_jobs_defaults(db):
         "SELECT status, attempts, max_attempts FROM jobs"
     ).fetchone()
     assert (status, attempts, max_attempts) == ("queued", 0, 3)
+
+
+def test_scan_is_an_allowed_chunk_kind(db):
+    doc_id = _doc(db)
+    _chunk(db, doc_id, kind="scan", page_number=1)

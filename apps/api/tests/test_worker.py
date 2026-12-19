@@ -182,3 +182,84 @@ def test_pypdf_chunks_have_no_bbox(db, uploads):
     make_doc(db, uploads, make_pdf([TEXT]))
     run_worker(uploads)
     assert db.execute("SELECT kind, bbox FROM chunks").fetchone() == ("text", None)
+
+
+class ImageParser:
+    """A parser that finds one text paragraph, one figure and one scanned page."""
+
+    def parse(self, data):
+        from omnilens_api.ingest.layout import Block, ParsedPdf
+
+        return ParsedPdf(
+            3,
+            [
+                Block(1, "text", "Quarterly revenue is discussed below.", (0.1, 0.1, 0.9, 0.2)),
+                Block(1, "figure", "", (0.1, 0.3, 0.9, 0.6), b"png-1"),
+                Block(3, "scan", "", None, b"png-3"),
+            ],
+        )
+
+
+def run_with_llm(uploads, llm, parser=None, cap=20):
+    async def go():
+        engine = create_async_engine(os.environ["DATABASE_URL"])
+        try:
+            ctx = worker.Context(engine, FakeEmbedder(), uploads, parser or ImageParser(), llm, cap)
+            return await worker.run_once(ctx)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
+
+
+def test_figures_and_scans_are_described_and_stored(db, uploads):
+    from fakes import FakeLLM
+
+    llm = FakeLLM()
+    llm.image_replies = [
+        "Line chart of revenue rising each quarter.",
+        "Scanned refund policy text.",
+    ]
+    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    run_with_llm(uploads, llm)
+
+    assert doc_row(db, doc_id)[0] == "ready"
+    rows = db.execute(
+        "SELECT page_number, kind, content FROM chunks ORDER BY chunk_index"
+    ).fetchall()
+    assert rows == [
+        (1, "text", "Quarterly revenue is discussed below."),
+        (1, "figure", "Line chart of revenue rising each quarter."),
+        (3, "scan", "Scanned refund policy text."),
+    ]
+
+
+def test_without_a_vision_model_the_text_still_ingests(db, uploads):
+    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    run_with_llm(uploads, llm=None)
+    assert doc_row(db, doc_id)[0] == "ready"
+    assert [r[0] for r in db.execute("SELECT kind FROM chunks").fetchall()] == ["text"]
+
+
+def test_a_document_of_only_scans_and_no_vision_model_fails_with_a_clear_reason(db, uploads):
+    class OnlyScan:
+        def parse(self, data):
+            from omnilens_api.ingest.layout import Block, ParsedPdf
+
+            return ParsedPdf(1, [Block(1, "scan", "", None, b"png")])
+
+    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    run_with_llm(uploads, llm=None, parser=OnlyScan())
+    status, error, _ = doc_row(db, doc_id)
+    assert status == "failed" and "GEMINI_API_KEY" in error
+
+
+def test_vision_quota_exhaustion_retries_the_job_instead_of_losing_figures(db, uploads):
+    from fakes import FakeLLM
+
+    llm = FakeLLM()
+    llm.image_replies = [RuntimeError("429 quota")] * 2
+    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    run_with_llm(uploads, llm)
+    assert doc_row(db, doc_id)[0] == "queued"  # will retry after backoff
+    assert db.execute("SELECT count(*) FROM chunks").fetchone()[0] == 0

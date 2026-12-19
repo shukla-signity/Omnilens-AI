@@ -15,6 +15,10 @@ class LLMProvider(Protocol):
         """Yield the answer as text fragments, in order, as the model produces them."""
         ...
 
+    async def describe_image(self, image: bytes, prompt: str, mime_type: str = "image/png") -> str:
+        """Send one image plus an instruction to a vision-capable model; return its text."""
+        ...
+
 
 def get_llm(request: Request) -> LLMProvider:
     """FastAPI dependency: the provider created at startup, or a clear 503."""

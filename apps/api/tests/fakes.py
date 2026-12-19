@@ -45,6 +45,15 @@ class FakeLLM:
         self.tokens = tokens if tokens is not None else ["Hello ", "[page 1]."]
         self.fail_after = fail_after  # raise after yielding this many tokens
         self.calls: list[tuple[str, str]] = []  # (system, user) per call
+        self.image_calls: list[tuple[int, str]] = []  # (image size, prompt) per describe_image
+        self.image_replies: list[str | Exception] = []  # consumed one per call; empty = default
+
+    async def describe_image(self, image: bytes, prompt: str, mime_type: str = "image/png") -> str:
+        self.image_calls.append((len(image), prompt))
+        reply = self.image_replies.pop(0) if self.image_replies else "A described image."
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     async def stream(self, system: str, user: str):
         self.calls.append((system, user))

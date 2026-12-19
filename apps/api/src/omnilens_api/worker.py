@@ -15,11 +15,20 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from omnilens_api import jobs
-from omnilens_api.config import database_url, embedding_cache_dir, uploads_dir
+from omnilens_api.config import (
+    database_url,
+    embedding_cache_dir,
+    gemini_api_key,
+    gemini_model,
+    max_vlm_calls,
+    uploads_dir,
+)
 from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
 from omnilens_api.ingest.layout import DoclingParser, PdfParser, PypdfParser
 from omnilens_api.ingest.pipeline import PermanentIngestError, ingest_pdf, set_status
+from omnilens_api.llm.base import LLMProvider
+from omnilens_api.llm.gemini import GeminiProvider
 
 log = logging.getLogger("omnilens.worker")
 
@@ -36,13 +45,23 @@ class Context:
     embedder: Embedder
     uploads: Path
     parser: PdfParser = field(default_factory=PypdfParser)
+    llm: LLMProvider | None = None  # vision model for figures and scans; None = skip them
+    max_vlm_calls: int = 20
 
 
 Handler = Callable[[Context, AsyncConnection, jobs.Job], Awaitable[None]]
 
 
 async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
-    await ingest_pdf(conn, ctx.embedder, ctx.parser, ctx.uploads, job.payload["document_id"])
+    await ingest_pdf(
+        conn,
+        ctx.embedder,
+        ctx.parser,
+        ctx.uploads,
+        job.payload["document_id"],
+        ctx.llm,
+        ctx.max_vlm_calls,
+    )
 
 
 HANDLERS: dict[str, Handler] = {"ingest_pdf": handle_ingest_pdf}
@@ -89,7 +108,10 @@ async def main() -> None:
     parser = (
         await asyncio.to_thread(DoclingParser.load) if parser_name == "docling" else PypdfParser()
     )
-    ctx = Context(engine, embedder, uploads_dir(), parser)
+    key = gemini_api_key()
+    llm = GeminiProvider(key, gemini_model()) if key else None
+    log.info("vision model: %s", gemini_model() if llm else "none (figures and scans skipped)")
+    ctx = Context(engine, embedder, uploads_dir(), parser, llm, max_vlm_calls())
 
     # `docker compose stop` sends SIGTERM: finish the current job, then exit cleanly.
     stop = asyncio.Event()

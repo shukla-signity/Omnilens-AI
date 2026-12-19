@@ -35,6 +35,12 @@ def gemini_api_key() -> str | None:
     return os.environ.get("GEMINI_API_KEY") or None
 
 
+def max_vlm_calls() -> int:
+    """Most vision-model calls per document. The free tier has a small daily quota, so a
+    100-figure PDF must not be able to eat all of it (ADR 0023)."""
+    return int(os.environ.get("MAX_VLM_CALLS", "20"))
+
+
 def gemini_model() -> str:
     # A stable model name that exists on this API version (checked with models.list()).
     # "gemini-flash-latest" (missing) and "gemini-2.5-flash" (retired for new users) gave 404.

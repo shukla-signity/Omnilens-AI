@@ -26,7 +26,7 @@
 ## P2 (in progress)
 - [x] ADRs 0021-0025 approved (Postgres queue, Docling, Gemini vision, faster-whisper, react-pdf)
 - [x] 1. Schema (migration 0002, 8 tests, up+down verified): chunk `kind`/`bbox`/`start_s`/`end_s`, `jobs` table
-- [ ] 2. Queue + worker service; upload returns 202; UI polls status
+- [x] 2. Queue + worker service; upload returns 202; UI polls status (`jobs.py`, `worker.py`, `ingest/pipeline.py`; 102 tests; end-to-end checked through nginx). Known loss: the P1 "empty pages" count in the upload response is gone (now only in the worker log) until Docling/VLM make scans searchable in steps 3-4
 - [ ] 3. Docling parsing (tables as markdown, bboxes)
 - [ ] 4. VLM figure descriptions and scanned pages
 - [ ] 5. bbox citations + react-pdf highlight

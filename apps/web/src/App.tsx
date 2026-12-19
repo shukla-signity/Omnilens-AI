@@ -65,6 +65,14 @@ function App() {
     return () => controller.abort()
   }, [])
 
+  // While any document is still being processed, re-check every 2 s (simple polling).
+  const pending = docs.some((d) => d.status === 'queued' || d.status === 'processing')
+  useEffect(() => {
+    if (!pending) return
+    const timer = setInterval(() => void refreshDocs(), 2000)
+    return () => clearInterval(timer)
+  }, [pending])
+
   async function onUpload(file: File | undefined) {
     if (!file) return
     setUploading(true)
@@ -72,12 +80,10 @@ function App() {
     setUploadNote(null)
     try {
       const r = await uploadDocument(file)
-      const ms = Math.round(Object.values(r.timings_ms).reduce((a, b) => a + b, 0))
       setUploadNote(
-        r.already_ingested
+        r.already_uploaded
           ? `${r.filename} was already uploaded.`
-          : `${r.filename}: ${r.page_count} pages, ${r.chunk_count} chunks in ${(ms / 1000).toFixed(1)} s.` +
-              (r.empty_pages > 0 ? ` ${r.empty_pages} page(s) had no text (scanned?) and can't be searched.` : ''),
+          : `${r.filename} uploaded. Processing in the background…`,
       )
       await refreshDocs()
     } catch (err) {
@@ -128,7 +134,7 @@ function App() {
             }}
           />
         </label>
-        {uploading && <p>Reading, chunking and embedding… (can take a while for long PDFs)</p>}
+        {uploading && <p>Uploading…</p>}
         {uploadNote && <p className="ok">{uploadNote}</p>}
         {uploadError && (
           <p className="error" role="alert">
@@ -144,7 +150,16 @@ function App() {
         <ul className="docs">
           {docs.map((d) => (
             <li key={d.id}>
-              {d.filename} <span className="muted">· {d.page_count} pages · {d.chunk_count} chunks</span>
+              {d.filename}{' '}
+              {d.status === 'ready' ? (
+                <span className="muted">
+                  · {d.page_count} pages · {d.chunk_count} chunks
+                </span>
+              ) : d.status === 'failed' ? (
+                <span className="error">· failed: {d.error}</span>
+              ) : (
+                <span className="muted">· {d.status}…</span>
+              )}
             </li>
           ))}
         </ul>
@@ -167,7 +182,9 @@ function App() {
               aria-label="Search in"
             >
               <option value="">All documents</option>
-              {docs.map((d) => (
+              {docs
+                .filter((d) => d.status === 'ready')
+                .map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.filename}
                 </option>

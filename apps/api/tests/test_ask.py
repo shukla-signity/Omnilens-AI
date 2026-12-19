@@ -3,7 +3,7 @@ import json
 
 import pytest
 from fakes import FakeLLM
-from helpers import upload
+from helpers import upload_and_ingest as upload
 from pdf_factory import make_pdf
 
 from omnilens_api.llm.gemini import GeminiProvider
@@ -32,7 +32,7 @@ def llm():
 @pytest.fixture
 def ask_client(make_client, llm):
     client = make_client(llm=llm)
-    assert upload(client, make_pdf([REFUND, SHIPPING]), "policies.pdf").status_code == 201
+    assert upload(client, make_pdf([REFUND, SHIPPING]), "policies.pdf").status_code == 202
     return client
 
 

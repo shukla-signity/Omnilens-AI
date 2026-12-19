@@ -1,6 +1,6 @@
 import pytest
 from fakes import FakeEmbedder
-from helpers import upload
+from helpers import upload_and_ingest as upload
 from pdf_factory import make_pdf
 
 REFUND = "Refund policy. Customers may return any item within 30 days for a full refund."
@@ -11,7 +11,7 @@ SUPPORT = "Our support team answers email within one business day."
 @pytest.fixture
 def three_topics(client):
     resp = upload(client, make_pdf([REFUND, SHIPPING, SUPPORT]), "policies.pdf")
-    assert resp.status_code == 201
+    assert resp.status_code == 202
     return resp.json()
 
 

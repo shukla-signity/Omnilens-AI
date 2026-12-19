@@ -1,52 +1,42 @@
-"""Upload a PDF, turn it into embedded chunks, list what is stored (ADRs 0016, 0020)."""
+"""Upload a PDF (queued for the worker), check its status, list documents (ADRs 0020, 0021)."""
 
 import asyncio
 import hashlib
 import os
-import time
 from pathlib import Path
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
-from pgvector import Vector
+from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from omnilens_api import jobs
 from omnilens_api.db import Conn
-from omnilens_api.embeddings import EMBEDDING_DIM, Embedder, get_embedder
-from omnilens_api.ingest.chunking import chunk_pages
-from omnilens_api.ingest.pdf import PdfError, extract_pages
+from omnilens_api.ingest.pipeline import original_path
 
 router = APIRouter(prefix="/documents", tags=["documents"])
-
-EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
 
 
 class DocumentOut(BaseModel):
     id: int
     filename: str
     sha256: str
-    page_count: int
+    status: str  # queued | processing | ready | failed
+    error: str | None
+    page_count: int | None  # unknown until the worker has read the PDF
     chunk_count: int
 
 
-class IngestOut(DocumentOut):
-    already_ingested: bool
-    empty_pages: int  # pages with no extractable text (likely scans): invisible to search
-    timings_ms: dict[str, float]
+class UploadOut(DocumentOut):
+    already_uploaded: bool
 
 
-_FIND_BY_SHA = text(
-    """
-    SELECT d.id, d.filename, d.sha256, d.page_count,
+_SELECT = """
+    SELECT d.id, d.filename, d.sha256, d.status, d.error, d.page_count,
            (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
-    FROM documents d WHERE d.sha256 = :sha256
-    """
-)
-
-
-def _ms(start: float) -> float:
-    return round((time.perf_counter() - start) * 1000, 1)
+    FROM documents d
+"""
+_FIND_BY_SHA = text(_SELECT + " WHERE d.sha256 = :sha256")
+_FIND_BY_ID = text(_SELECT + " WHERE d.id = :id")
 
 
 def _safe_filename(name: str | None) -> str:
@@ -56,7 +46,7 @@ def _safe_filename(name: str | None) -> str:
 
 def _store_original(directory: Path, sha256: str, data: bytes) -> None:
     """Write atomically (temp file, then rename) so a crash never leaves a partial PDF."""
-    target = directory / f"{sha256}.pdf"
+    target = original_path(directory, sha256)
     if target.exists():
         return
     tmp = directory / f".{sha256}.{os.getpid()}.tmp"
@@ -64,14 +54,14 @@ def _store_original(directory: Path, sha256: str, data: bytes) -> None:
     tmp.replace(target)
 
 
-@router.post("", response_model=IngestOut, status_code=201)
+@router.post("", response_model=UploadOut, status_code=202)
 async def upload_document(
-    file: UploadFile,
-    request: Request,
-    response: Response,
-    conn: Conn,
-    embedder: EmbedderDep,
-) -> IngestOut:
+    file: UploadFile, request: Request, response: Response, conn: Conn
+) -> UploadOut:
+    """Save the file and a job, then answer at once (202 Accepted = "queued, not done").
+
+    The worker does the slow part. Poll `GET /documents/{id}` until status is ready/failed.
+    """
     limit: int = request.app.state.max_upload_bytes
     data = await file.read(limit + 1)
     if len(data) > limit:
@@ -84,96 +74,54 @@ async def upload_document(
     sha256 = hashlib.sha256(data).hexdigest()
     filename = _safe_filename(file.filename)
 
-    # Same bytes uploaded before? Return the existing document, skip all the work.
-    existing = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256})).first()
-    if existing:
-        response.status_code = 200
-        return IngestOut(**existing._mapping, already_ingested=True, empty_pages=0, timings_ms={})
+    # The file goes to disk BEFORE the database rows, so a job never points at a missing
+    # file. A crash in between leaves an unreferenced file, which is harmless.
+    await asyncio.to_thread(_store_original, request.app.state.uploads_dir, sha256, data)
 
-    # CPU-bound work goes to worker threads so the event loop keeps serving requests.
-    t = time.perf_counter()
-    try:
-        pages = await asyncio.to_thread(extract_pages, data)
-    except PdfError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    chunks = chunk_pages(pages)
-    extract_ms = _ms(t)
-    if not chunks:
-        raise HTTPException(
-            422, "No extractable text in this PDF (scanned pages need OCR, which comes in P2)"
-        )
-
-    t = time.perf_counter()
-    vectors = await asyncio.to_thread(embedder.embed_passages, [c.content for c in chunks])
-    embed_ms = _ms(t)
-    if len(vectors) != len(chunks) or any(len(v) != EMBEDDING_DIM for v in vectors):
-        raise HTTPException(500, "Embedder returned unexpected vectors")
-
-    t = time.perf_counter()
     doc_id = (
         await conn.execute(
             text(
                 """
-                INSERT INTO documents (filename, sha256, page_count)
-                VALUES (:filename, :sha256, :page_count)
-                ON CONFLICT (sha256) DO NOTHING
-                RETURNING id
+                INSERT INTO documents (filename, sha256) VALUES (:filename, :sha256)
+                ON CONFLICT (sha256) DO NOTHING RETURNING id
                 """
             ),
-            {"filename": filename, "sha256": sha256, "page_count": len(pages)},
+            {"filename": filename, "sha256": sha256},
         )
     ).scalar_one_or_none()
-    if doc_id is None:
-        # Lost a race: an identical upload committed between our check and our insert.
-        await conn.rollback()
-        existing = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256})).one()
-        response.status_code = 200
-        return IngestOut(**existing._mapping, already_ingested=True, empty_pages=0, timings_ms={})
+    if doc_id is not None:
+        # Same transaction as the document row: both exist or neither does.
+        await jobs.enqueue(conn, "ingest_pdf", {"document_id": doc_id})
+        await conn.commit()
+        row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
+        return UploadOut(**row._mapping, already_uploaded=False)
 
-    await conn.execute(
-        text(
-            """
-            INSERT INTO chunks (document_id, page_number, chunk_index, content, embedding)
-            VALUES (:document_id, :page_number, :chunk_index, :content,
-                    CAST(:embedding AS vector))
-            """
-        ),
-        [
-            {
-                "document_id": doc_id,
-                "page_number": c.page_number,
-                "chunk_index": c.chunk_index,
-                "content": c.content,
-                "embedding": Vector(v).to_text(),
-            }
-            for c, v in zip(chunks, vectors, strict=True)
-        ],
-    )
-    await conn.commit()  # document and all its chunks become visible together, or not at all
-    await asyncio.to_thread(_store_original, request.app.state.uploads_dir, sha256, data)
-    store_ms = _ms(t)
-
-    return IngestOut(
-        id=doc_id,
-        filename=filename,
-        sha256=sha256,
-        page_count=len(pages),
-        chunk_count=len(chunks),
-        already_ingested=False,
-        empty_pages=sum(1 for p in pages if not p.text),
-        timings_ms={"extract_chunk": extract_ms, "embed": embed_ms, "store": store_ms},
-    )
+    # Same bytes uploaded before: reuse that document instead of doing the work again.
+    await conn.rollback()
+    row = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256})).one()
+    if row.status == "failed":
+        # Re-uploading a failed document is the user's "try again".
+        await conn.execute(
+            text("UPDATE documents SET status = 'queued', error = NULL WHERE id = :id"),
+            {"id": row.id},
+        )
+        await jobs.enqueue(conn, "ingest_pdf", {"document_id": row.id})
+        await conn.commit()
+        row = (await conn.execute(_FIND_BY_ID, {"id": row.id})).one()
+        return UploadOut(**row._mapping, already_uploaded=False)
+    response.status_code = 200
+    return UploadOut(**row._mapping, already_uploaded=True)
 
 
 @router.get("", response_model=list[DocumentOut])
 async def list_documents(conn: Conn) -> list[DocumentOut]:
-    rows = await conn.execute(
-        text(
-            """
-            SELECT d.id, d.filename, d.sha256, d.page_count, count(c.id) AS chunk_count
-            FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
-            GROUP BY d.id ORDER BY d.id
-            """
-        )
-    )
+    rows = await conn.execute(text(_SELECT + " ORDER BY d.id"))
     return [DocumentOut(**r._mapping) for r in rows]
+
+
+@router.get("/{document_id}", response_model=DocumentOut)
+async def get_document(document_id: int, conn: Conn) -> DocumentOut:
+    row = (await conn.execute(_FIND_BY_ID, {"id": document_id})).first()
+    if row is None:
+        raise HTTPException(404, "No such document")
+    return DocumentOut(**row._mapping)

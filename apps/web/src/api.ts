@@ -20,15 +20,14 @@ export type DocumentInfo = {
   id: number
   filename: string
   sha256: string
-  page_count: number
+  status: 'queued' | 'processing' | 'ready' | 'failed'
+  error: string | null
+  page_count: number | null // unknown until the worker has read the PDF
   chunk_count: number
 }
 
-export type IngestResult = DocumentInfo & {
-  already_ingested: boolean
-  empty_pages: number
-  timings_ms: Record<string, number>
-}
+// Upload answers 202 at once: the worker does the slow part (ADR 0021).
+export type UploadResult = DocumentInfo & { already_uploaded: boolean }
 
 // FastAPI errors look like {"detail": "text"} (or a list for 422 validation errors).
 async function errorMessage(resp: Response): Promise<string> {
@@ -48,12 +47,12 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[
   return (await resp.json()) as DocumentInfo[]
 }
 
-export async function uploadDocument(file: File): Promise<IngestResult> {
+export async function uploadDocument(file: File): Promise<UploadResult> {
   const form = new FormData()
   form.append('file', file) // the browser sets the multipart boundary header itself
   const resp = await fetch('/api/documents', { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
-  return (await resp.json()) as IngestResult
+  return (await resp.json()) as UploadResult
 }
 
 // ---- Asking (SSE over fetch, ADR 0017) -------------------------------------

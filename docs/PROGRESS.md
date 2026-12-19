@@ -39,7 +39,7 @@
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
 ## Later (ideas, not in the current phase)
-- **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). **It bit on 2026-12-19** (rebuilding api + worker gave the API a new IP). Fix now due: `resolver 127.0.0.11` + a variable in `proxy_pass`.
+- ~~nginx DNS caching~~ **Fixed 2026-12-19** (it bit after a rebuild gave the API a new IP): `resolver 127.0.0.11 valid=10s` + the upstream in a variable + an explicit `rewrite` for the `/api` prefix. Verified by forcing the API onto a new IP: nginx followed without a restart.
 - **P2: vision retry cost.** A job that fails on a vision quota error re-runs Docling and the vision calls that already succeeded. Cache descriptions per (document, image hash) if the free-tier quota makes this hurt.
 - **P2: figure context.** Pass the paragraph before a figure to the vision model so "see the chart below" ties to the description. Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
 - **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.

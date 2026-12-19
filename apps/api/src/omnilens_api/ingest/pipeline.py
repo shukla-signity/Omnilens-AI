@@ -5,6 +5,7 @@ the upload return immediately: the endpoint only saves the file and a job; this 
 """
 
 import asyncio
+import json
 import logging
 import time
 from pathlib import Path
@@ -14,8 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from omnilens_api.embeddings import EMBEDDING_DIM, Embedder
-from omnilens_api.ingest.chunking import chunk_pages
-from omnilens_api.ingest.pdf import PdfError, extract_pages
+from omnilens_api.ingest.chunking import chunk_blocks
+from omnilens_api.ingest.layout import PdfParser
+from omnilens_api.ingest.pdf import PdfError
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ async def set_status(
 async def ingest_pdf(
     conn: AsyncConnection,
     embedder: Embedder,
+    parser: PdfParser,
     uploads: Path,
     document_id: int,
 ) -> dict[str, float]:
@@ -71,10 +74,10 @@ async def ingest_pdf(
     t = time.perf_counter()
     try:
         # CPU-bound work goes to a thread so the worker's event loop stays responsive.
-        pages = await asyncio.to_thread(extract_pages, data)
+        parsed = await asyncio.to_thread(parser.parse, data)
     except PdfError as exc:
         raise PermanentIngestError(str(exc)) from exc
-    chunks = chunk_pages(pages)
+    chunks = chunk_blocks(parsed.blocks)
     extract_ms = _ms(t)
     if not chunks:
         raise PermanentIngestError(
@@ -92,9 +95,10 @@ async def ingest_pdf(
     await conn.execute(
         text(
             """
-            INSERT INTO chunks (document_id, page_number, chunk_index, content, embedding)
-            VALUES (:document_id, :page_number, :chunk_index, :content,
-                    CAST(:embedding AS vector))
+            INSERT INTO chunks (document_id, page_number, chunk_index, content, kind, bbox,
+                                embedding)
+            VALUES (:document_id, :page_number, :chunk_index, :content, :kind,
+                    CAST(:bbox AS jsonb), CAST(:embedding AS vector))
             """
         ),
         [
@@ -103,6 +107,8 @@ async def ingest_pdf(
                 "page_number": c.page_number,
                 "chunk_index": c.chunk_index,
                 "content": c.content,
+                "kind": c.kind,
+                "bbox": json.dumps(dict(zip("ltrb", c.bbox, strict=True))) if c.bbox else None,
                 "embedding": Vector(v).to_text(),
             }
             for c, v in zip(chunks, vectors, strict=True)
@@ -113,16 +119,17 @@ async def ingest_pdf(
             "UPDATE documents SET page_count = :pages, status = 'ready', error = NULL"
             " WHERE id = :id"
         ),
-        {"id": document_id, "pages": len(pages)},
+        {"id": document_id, "pages": parsed.page_count},
     )
     await conn.commit()  # chunks and 'ready' become visible together, or not at all
     timings = {"extract_chunk": extract_ms, "embed": embed_ms, "store": _ms(t)}
     log.info(
-        "ingested document=%s pages=%s chunks=%s empty_pages=%s timings_ms=%s",
+        "ingested document=%s pages=%s chunks=%s tables=%s pages_without_text=%s timings_ms=%s",
         document_id,
-        len(pages),
+        parsed.page_count,
         len(chunks),
-        sum(1 for p in pages if not p.text),
+        sum(1 for c in chunks if c.kind == "table"),
+        parsed.page_count - len({b.page_number for b in parsed.blocks}),
         timings,
     )
     return timings

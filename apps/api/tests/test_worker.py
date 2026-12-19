@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from omnilens_api import worker
 from omnilens_api.ingest import pipeline
+from omnilens_api.ingest.layout import PypdfParser
 
 TEXT = "Refund policy. Customers may return any item within 30 days for a full refund."
 
@@ -29,11 +30,13 @@ def make_doc(db, uploads, data: bytes, name="a.pdf") -> int:
     return doc_id
 
 
-def run_worker(uploads, times=1, embedder=None) -> list[bool]:
+def run_worker(uploads, times=1, embedder=None, parser=None) -> list[bool]:
     async def go():
         engine = create_async_engine(os.environ["DATABASE_URL"])
         try:
-            ctx = worker.Context(engine, embedder or FakeEmbedder(), uploads)
+            ctx = worker.Context(
+                engine, embedder or FakeEmbedder(), uploads, parser or PypdfParser()
+            )
             return [await worker.run_once(ctx) for _ in range(times)]
         finally:
             await engine.dispose()
@@ -139,3 +142,43 @@ def test_database_failure_while_storing_chunks_leaves_no_chunks(db, uploads):
 
     assert doc_row(db, doc_id)[0] == "failed"
     assert db.execute("SELECT count(*) FROM chunks").fetchone()[0] == 0
+
+
+class FakeLayoutParser:
+    """Stands in for Docling: returns a heading, a table and a paragraph with boxes."""
+
+    def parse(self, data):
+        from omnilens_api.ingest.layout import Block, ParsedPdf
+
+        return ParsedPdf(
+            2,
+            [
+                Block(1, "text", "Price list", (0.1, 0.1, 0.5, 0.15)),
+                Block(
+                    1,
+                    "table",
+                    "| Item | Price |\n| --- | --- |\n| Widget | 4.50 |",
+                    (0.1, 0.2, 0.9, 0.4),
+                ),
+                Block(2, "text", "Shipping takes five days.", (0.1, 0.1, 0.9, 0.2)),
+            ],
+        )
+
+
+def test_layout_parser_output_is_stored_with_kind_and_bbox(db, uploads):
+    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    run_worker(uploads, parser=FakeLayoutParser())
+
+    assert doc_row(db, doc_id) == ("ready", None, 2)
+    rows = db.execute(
+        "SELECT page_number, kind, content, bbox FROM chunks ORDER BY chunk_index"
+    ).fetchall()
+    assert [(r[0], r[1]) for r in rows] == [(1, "text"), (1, "table"), (2, "text")]
+    assert "| Widget | 4.50 |" in rows[1][2]
+    assert rows[1][3] == {"l": 0.1, "t": 0.2, "r": 0.9, "b": 0.4}
+
+
+def test_pypdf_chunks_have_no_bbox(db, uploads):
+    make_doc(db, uploads, make_pdf([TEXT]))
+    run_worker(uploads)
+    assert db.execute("SELECT kind, bbox FROM chunks").fetchone() == ("text", None)

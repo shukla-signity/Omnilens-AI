@@ -6,9 +6,10 @@ and records the outcome. Several workers can run side by side (SKIP LOCKED keeps
 
 import asyncio
 import logging
+import os
 import signal
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -17,6 +18,7 @@ from omnilens_api import jobs
 from omnilens_api.config import database_url, embedding_cache_dir, uploads_dir
 from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
+from omnilens_api.ingest.layout import DoclingParser, PdfParser, PypdfParser
 from omnilens_api.ingest.pipeline import PermanentIngestError, ingest_pdf, set_status
 
 log = logging.getLogger("omnilens.worker")
@@ -33,13 +35,14 @@ class Context:
     engine: AsyncEngine
     embedder: Embedder
     uploads: Path
+    parser: PdfParser = field(default_factory=PypdfParser)
 
 
 Handler = Callable[[Context, AsyncConnection, jobs.Job], Awaitable[None]]
 
 
 async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
-    await ingest_pdf(conn, ctx.embedder, ctx.uploads, job.payload["document_id"])
+    await ingest_pdf(conn, ctx.embedder, ctx.parser, ctx.uploads, job.payload["document_id"])
 
 
 HANDLERS: dict[str, Handler] = {"ingest_pdf": handle_ingest_pdf}
@@ -80,7 +83,13 @@ async def main() -> None:
     engine = make_engine(database_url())
     log.info("loading embedding model")
     embedder = await asyncio.to_thread(FastEmbedEmbedder.load, embedding_cache_dir())
-    ctx = Context(engine, embedder, uploads_dir())
+    # PDF_PARSER=docling (default in the worker image) or pypdf (the light P1 baseline).
+    parser_name = os.environ.get("PDF_PARSER", "docling")
+    log.info("loading PDF parser: %s", parser_name)
+    parser = (
+        await asyncio.to_thread(DoclingParser.load) if parser_name == "docling" else PypdfParser()
+    )
+    ctx = Context(engine, embedder, uploads_dir(), parser)
 
     # `docker compose stop` sends SIGTERM: finish the current job, then exit cleanly.
     stop = asyncio.Event()

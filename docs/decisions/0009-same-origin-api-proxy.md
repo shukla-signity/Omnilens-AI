@@ -24,3 +24,6 @@ We chose the **same-origin `/api` proxy**. The browser calls `/api/hello`; the p
 
 ## What I learned
 _To fill in, in your own words: what does the same-origin policy block, and how does a reverse proxy avoid CORS?_
+
+## Update 2026-12-19: nginx kept a stale API address
+nginx resolves a hard-coded `proxy_pass` name once at startup. After a rebuild the API container got a new IP and every `/api/*` call returned 502 until `web` was restarted. Fix in `apps/web/nginx.conf`: `resolver 127.0.0.11 valid=10s` (Docker's DNS) and `set $api_upstream api:8000;`, with `proxy_pass http://$api_upstream`. Because a variable `proxy_pass` does not strip the matched prefix, each location now does `rewrite ^/api/(.*)$ /$1 break;`. Verified by moving the API to a different IP while nginx kept running. Trade-off: a new DNS lookup at most every 10 s, and nginx starts even if `api` does not exist yet (it answers 502 until it does).

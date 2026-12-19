@@ -122,3 +122,113 @@ textarea {
   white-space: pre-wrap;
   font-size: 0.9em;
 }
+
+/* ---- Source viewer (P2 step 5) ------------------------------------------------------- */
+
+/* With the viewer open: answer on the left, PDF on the right. */
+main.with-viewer {
+  max-width: 110rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2rem;
+  align-items: start;
+}
+
+@media (max-width: 60rem) {
+  main.with-viewer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sources li.viewing {
+  background: color-mix(in srgb, #0969da 8%, transparent);
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.9em;
+  color: #0969da;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+button.cite {
+  font: inherit;
+  border: none;
+  cursor: pointer;
+}
+
+button.cite:hover {
+  background: color-mix(in srgb, #0969da 45%, transparent);
+}
+
+.viewer {
+  /* Stays in view while the answer column scrolls. */
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100vh - 2rem);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.viewer-bar strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-bar .spacer {
+  flex: 1;
+}
+
+.viewer > p {
+  margin: 0.5rem 0.75rem 0;
+}
+
+.viewer-frame {
+  min-height: 0; /* a flex child won't shrink (and so won't scroll) without this */
+  overflow: auto;
+  padding: 0.75rem;
+}
+
+/* Exactly as big as the rendered page, so percentages inside it are page fractions. */
+.page-wrap {
+  position: relative;
+  line-height: 0;
+  background: white;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+}
+
+.bbox {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #d4a72c;
+  background: rgb(212 167 44 / 18%);
+  border-radius: 2px;
+  pointer-events: none; /* never block clicks on the page */
+}
+
+.bbox-table {
+  border-color: #0969da;
+  background: rgb(9 105 218 / 14%);
+}
+
+.bbox-figure,
+.bbox-scan {
+  border-color: #8250df;
+  background: rgb(130 80 223 / 12%);
+}

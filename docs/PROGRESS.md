@@ -1,7 +1,7 @@
 # Progress
 
-**Current phase:** P1 Thin RAG slice (branch `phase-1/thin-rag`)
-**Last updated:** 2026-12-18
+**Current phase:** P2 Document & video intelligence (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
+**Last updated:** 2026-12-19
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
@@ -23,11 +23,26 @@
 - [x] 8. CI updates, `docs/learning/phase-1.md` written
 - [ ] 9. Update `docs/ARCHITECTURE.md`, then open PR `phase-1/thin-rag` → `develop` (waiting for user to confirm commit and push)
 
+## P2 (in progress)
+- [x] ADRs 0021-0025 approved (Postgres queue, Docling, Gemini vision, faster-whisper, react-pdf)
+- [x] 1. Schema (migration 0002, 8 tests, up+down verified): chunk `kind`/`bbox`/`start_s`/`end_s`, `jobs` table
+- [x] 2. Queue + worker service; upload returns 202; UI polls status (`jobs.py`, `worker.py`, `ingest/pipeline.py`; 102 tests; end-to-end checked through nginx). Known loss: the P1 "empty pages" count in the upload response is gone (now only in the worker log) until Docling/VLM make scans searchable in steps 3-4
+- [x] 3. Docling parsing: tables as markdown + bboxes (`ingest/layout.py`, `chunk_blocks`; 115 tests + 4 real-Docling integration tests; worker image has CPU torch + fonts; ~4.9 s/page warm, measured on a 1-page PDF only, benchmark a real PDF in step 8)
+- [x] 4. VLM figure descriptions and scanned pages (`ingest/vision.py`, migration 0003 adds chunk kind `scan`; 129 tests + 7 real-Docling integration tests; checked live with Gemini on a scan and a chart)
+- [x] 5. bbox citations + react-pdf highlight (`kind`/`bbox` in `/search` and `/ask` sources; `GET /documents/{id}/file` with Range/206; lazy-loaded `PdfViewer.tsx` draws the box with CSS percentages; clickable `[page N]` badges; nginx `.mjs` MIME fix for the pdf.js worker; 134 tests; checked in headless Chrome through nginx on the synthetic table PDF: overlay at exactly the stored fractions)
+- [ ] 6. Video: ffmpeg + faster-whisper, time-window chunks
+- [ ] 7. Video citations, player seeks
+- [ ] 8. Evals (table set, video set), measured
+- [ ] 9. CI, `docs/learning/phase-2.md`, ARCHITECTURE, PR
+
 ## Open questions
-- None yet.
+- P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
 ## Later (ideas, not in the current phase)
-- **nginx DNS caching.** nginx resolves `api` once at startup; if the API container ever gets a new IP, nginx keeps the old one (502s until `docker compose restart web`). Not seen yet (recreating kept the same IP). Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
+- **P2: citations are page-level.** The LLM cites `[page N]`; a badge opens the best-ranked source on that page. When two sources share a page, the badge can't say which one the model meant. Option: cite `[source n]` instead and map n → chunk (a prompt + parser change; measure citation accuracy before/after in evals).
+- ~~nginx DNS caching~~ **Fixed 2026-12-19** (it bit after a rebuild gave the API a new IP): `resolver 127.0.0.11 valid=10s` + the upstream in a variable + an explicit `rewrite` for the `/api` prefix. Verified by forcing the API onto a new IP: nginx followed without a restart.
+- **P2: vision retry cost.** A job that fails on a vision quota error re-runs Docling and the vision calls that already succeeded. Cache descriptions per (document, image hash) if the free-tier quota makes this hurt.
+- **P2: figure context.** Pass the paragraph before a figure to the vision model so "see the chart below" ties to the description. Fix if it bites: `resolver 127.0.0.11` + a variable in `proxy_pass`.
 - **P1: nginx and streaming.** nginx buffers proxied responses by default; streamed LLM tokens need `proxy_buffering off` and a reviewed `proxy_read_timeout` on the streaming route.
 - **P3: cross-encoder reranker.** Pros/cons, candidates and the measurement plan are in `ROADMAP.md` → P3 → "Reranker design notes". The model gets chosen by ADR in P3, after the golden eval set exists.
 - **P1 failures log (seed for `docs/learning/phase-1.md`; confirm with real evals before claiming).** Observed while building step 2:

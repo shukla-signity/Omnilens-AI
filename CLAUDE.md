@@ -88,4 +88,9 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - **Migrations:** Alembic; API container runs `alembic upgrade head` on start (ADR 0018).
 - **Vectors:** `pgvector` Python package, HNSW index with cosine distance (ADR 0019).
 - **Uploads:** python-multipart (ADR 0020).
+- **Jobs:** hand-rolled Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED`; worker is the API image with another command (ADR 0021).
+- **PDF layout:** Docling for tables, figures, OCR and bboxes (ADR 0022); pypdf stays as fallback/baseline.
+- **Figures:** Gemini Flash vision via `LLMProvider` (ADR 0023).
+- **Speech-to-text:** faster-whisper `small`, local (ADR 0024).
+- **PDF viewer:** react-pdf with a bbox overlay (ADR 0025).
 - **Tests never call real models or the LLM:** use `FakeEmbedder` / `FakeLLM` via dependency overrides.

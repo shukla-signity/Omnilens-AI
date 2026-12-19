@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from omnilens_api.ingest.layout import BBox, Block
 from omnilens_api.ingest.pdf import Page
 
 DEFAULT_MAX_CHARS = 1000
@@ -28,6 +29,8 @@ class Chunk:
     page_number: int
     chunk_index: int  # position in the whole document, 0-based
     content: str
+    kind: str = "text"  # 'text' | 'table'
+    bbox: BBox | None = None  # where on the page the content sits (fractions, top-left origin)
 
 
 def _find_cut(text: str, start: int, end: int) -> int:
@@ -97,4 +100,95 @@ def chunk_pages(
     for page in pages:
         for content in chunk_text(page.text, max_chars, overlap):
             chunks.append(Chunk(page.number, len(chunks), content))
+    return chunks
+
+
+def _union(a: BBox | None, b: BBox | None) -> BBox | None:
+    if a is None or b is None:
+        return None  # one part has no position, so the whole group has no reliable one
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _compact_table(markdown: str) -> str:
+    """Docling pads columns with spaces so they line up. That wastes characters (and embedding
+    budget) and changes nothing for a reader or a model, so squeeze the padding out."""
+    out = []
+    for line in markdown.splitlines():
+        line = re.sub(r" {2,}", " ", line)
+        if set(line.replace("|", "").replace(" ", "")) <= {"-", ":"}:  # |---|---| separator row
+            line = re.sub(r"-{2,}", "---", line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _split_table(markdown: str, max_chars: int) -> list[str]:
+    """A table longer than one chunk is split between rows. Every piece repeats the header
+    (first two lines: column names and the separator) so a lone row is still readable."""
+    lines = markdown.splitlines()
+    if len(markdown) <= max_chars or len(lines) <= 3:
+        return [markdown]
+    header, rows = "\n".join(lines[:2]), lines[2:]
+    pieces, current = [], header
+    for row in rows:
+        if len(current) + 1 + len(row) > max_chars and current != header:
+            pieces.append(current)
+            current = header
+        current += "\n" + row
+    pieces.append(current)
+    return pieces
+
+
+def chunk_blocks(
+    blocks: Iterable[Block],
+    max_chars: int = DEFAULT_MAX_CHARS,
+    overlap: int = DEFAULT_OVERLAP,
+) -> list[Chunk]:
+    """Turn layout blocks into chunks.
+
+    - A chunk never crosses a page (one page to cite).
+    - Figure and scan descriptions (from the vision model) are chunks of their own kind.
+    - A table is its own chunk (split between rows if huge), never merged with prose.
+    - Neighbouring paragraphs are grouped up to `max_chars`; a chunk's box is the union of
+      its paragraphs' boxes. Paragraph boundaries are natural cuts, so no overlap is used
+      between blocks; a single paragraph longer than `max_chars` is split with overlap and
+      keeps the whole paragraph's box (a coarser highlight, but never a wrong page).
+    """
+    chunks: list[Chunk] = []
+    group: list[Block] = []
+
+    def emit(page: int, content: str, kind: str, bbox: BBox | None) -> None:
+        chunks.append(Chunk(page, len(chunks), content, kind, bbox))
+
+    def flush() -> None:
+        if not group:
+            return
+        bbox: BBox | None = group[0].bbox
+        for g in group[1:]:
+            bbox = _union(bbox, g.bbox)
+        emit(group[0].page_number, "\n\n".join(g.text for g in group), "text", bbox)
+        group.clear()
+
+    for block in blocks:
+        if group and group[0].page_number != block.page_number:
+            flush()
+        if block.kind == "table":
+            flush()
+            for piece in _split_table(_compact_table(block.text), max_chars):
+                emit(block.page_number, piece, "table", block.bbox)
+        elif block.kind in ("figure", "scan"):
+            # Machine-written text from the vision model. Its own chunk(s), never merged with
+            # extracted prose, so the UI can label it and a wrong description stays contained.
+            flush()
+            for piece in chunk_text(block.text, max_chars, overlap):
+                emit(block.page_number, piece, block.kind, block.bbox)
+        elif len(block.text) > max_chars:
+            flush()
+            for piece in chunk_text(block.text, max_chars, overlap):
+                emit(block.page_number, piece, "text", block.bbox)
+        else:
+            size = sum(len(g.text) + 2 for g in group) + len(block.text)
+            if group and size > max_chars:
+                flush()
+            group.append(block)
+    flush()
     return chunks

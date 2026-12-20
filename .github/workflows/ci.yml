@@ -97,6 +97,22 @@ jobs:
           code=$(curl -s -o /dev/stderr -w '%{http_code}' -X POST http://localhost:8080/api/ask \
             -H 'content-type: application/json' -d '{"question":"hi"}')
           test "$code" = 503
+      # P2 (ADR 0021): upload only saves the file and a job row, then answers 202 Accepted at once.
+      # The bytes just start with "%PDF-", which is all the type check (sniffing) looks at, so no
+      # real PDF, model or API key is needed. The worker will later fail this job; that is fine.
+      - name: Upload is queued (202), not processed inline
+        run: |
+          printf '%%PDF-1.4\nci smoke\n' > smoke.pdf
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@smoke.pdf;type=application/pdf' \
+            http://localhost:8080/api/documents)
+          test "$code" = 202
+      # The server reads the file's first bytes, never the client's Content-Type header.
+      - name: Upload of a non-PDF/non-MP4 is rejected (415)
+        run: |
+          echo 'just text' > note.txt
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@note.txt;type=application/pdf' \
+            http://localhost:8080/api/documents)
+          test "$code" = 415
       - name: Logs on failure
         if: failure()
         run: docker compose logs

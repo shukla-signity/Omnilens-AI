@@ -7,7 +7,7 @@ flowchart TB
   User((User)) --> Web[Web app<br/>chat, PDF viewer, graph, trust drawer, mic]
   Web -- HTTP / SSE / WebSocket --> API[API service]
   API --> PG[(Postgres + pgvector<br/>docs, chunks, vectors, BM25)]
-  API --> Q[[Redis queue]]
+  API --> Q[[Postgres jobs table]]
   Q --> Worker[Ingestion worker<br/>parse, VLM, Whisper, embed, extract entities]
   Worker --> PG
   Worker --> Neo[(Neo4j<br/>knowledge graph)]
@@ -25,27 +25,38 @@ flowchart TB
   CI[GitHub Actions<br/>lint, tests, RAG evals] -.-> API
 ```
 
-## Current state (after P1)
+## Current state (after P2)
 
 ```mermaid
 flowchart LR
-  B((Browser)) -->|":8080"| W["web<br/>nginx + React<br/>/api/ask: buffering off"]
+  B((Browser)) -->|":8080"| W["web<br/>nginx + React + Tailwind<br/>PDF viewer, video player<br/>/api/ask: buffering off"]
   W -->|"/api stripped"| A["api<br/>FastAPI + Uvicorn<br/>Alembic on start"]
-  A -->|"passage_embed / query_embed"| E["fastembed<br/>bge-small, local"]
-  A -->|"SQLAlchemy + pgvector<br/>HNSW cosine"| P[("db<br/>Postgres 18 + pgvector")]
+  A -->|"save file, INSERT job<br/>answer 202"| P[("db<br/>Postgres 18 + pgvector<br/>documents, chunks, jobs")]
+  A -->|"query_embed"| E["fastembed<br/>bge-small, local"]
+  A -->|"HNSW cosine"| P
   A -->|"LLMProvider"| G["Gemini (free tier)"]
+  P -->|"FOR UPDATE SKIP LOCKED"| K["worker<br/>same image, other command"]
+  K -->|"PDF: layout, tables, bboxes"| D["Docling<br/>CPU torch"]
+  K -->|"figures, scanned pages"| G
+  K -->|"video: audio to sentences<br/>with timestamps"| S["faster-whisper small<br/>+ PyAV"]
+  K -->|"passage_embed, chunks<br/>kind, bbox, start_s, segments"| P
   P --- V[("omnilens_pgdata")]
-  A --- U[("uploads volume")]
+  A --- U[("uploads volume<br/>PDF and MP4 originals")]
+  K --- U
   A --- M[("models volume")]
+  K --- M
   GH[GitHub PR] --> CI["GitHub Actions<br/>pre-commit · api-tests · web · compose-smoke"]
 ```
 
-Endpoints: `/health`, `/hello`, `POST /documents`, `GET /documents`, `GET /search`, `POST /ask` (SSE). Tests use `FakeEmbedder` / `FakeLLM`; no real model is called in CI.
+Endpoints: `/health`, `/hello`, `POST /documents` (202, queued), `GET /documents`, `GET /documents/{id}` (poll status), `POST /documents/{id}/reprocess`, `GET /documents/{id}/file` (Range/206, feeds the PDF viewer and video player), `GET /documents/{id}/transcript`, `GET /search`, `POST /ask` (SSE). Tests use `FakeEmbedder` / `FakeLLM`; no real model is called in CI (the Docling and Whisper integration tests skip themselves where those packages are absent).
+
+What P2 added to `chunks`: `kind` (`text`, `table`, `figure`, `scan`, `video`), `bbox` (page fraction box for the PDF highlight), `start_s`/`end_s` (30 s video windows), `segments` (jsonb, one `{s, e, t}` per sentence, so a citation jumps to the exact sentence, not the window start). A citation is `[page N]` for PDFs and `[mm:ss]` for video.
 
 | Service | Image / build | Host port | Healthcheck | Starts after |
 |---|---|---|---|---|
 | `db` | `pgvector/pgvector:0.8.7-pg18` (ADR 0005) | 5434 | `pg_isready` | none |
 | `api` | `apps/api/Dockerfile` (uv, python:3.12-slim) | 8000 | `GET /health` | db healthy |
+| `worker` | same Dockerfile, `worker` target (adds Docling, CPU torch, faster-whisper) | none | can still connect to the DB | db healthy |
 | `web` | `apps/web/Dockerfile` (Node build, nginx 1.30) | 8080 | `GET /` | api healthy |
 
 All ports are bound to `127.0.0.1`.
@@ -57,7 +68,7 @@ All ports are bound to `127.0.0.1`.
 | **Web app** | P0 | Chat UI, PDF viewer with highlight, graph explorer, trust drawer, mic button | The user-facing product. Showing citations and traces visually is what makes the AI trustworthy. |
 | **API service** | P0 | Handles requests, retrieval, prompting, streaming | One place for business logic, auth and LLM calls. Keeps API keys off the browser. |
 | **Postgres + pgvector** | P0/P1 | Stores documents, chunks, embeddings, keyword index, app data | One database for relational data *and* vectors is simpler than a separate vector DB at this scale. You already know Postgres. |
-| **Redis + worker** | P2 | Runs slow jobs (parsing, VLM, transcription, embedding) in the background | Ingesting a 100-page PDF or a 1-hour video takes minutes. An HTTP request can't wait that long. |
+| **Postgres queue + worker** | P2 | Runs slow jobs (parsing, VLM, transcription, embedding) in the background. The queue is a Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED` (ADR 0021), not Redis | Ingesting a 100-page PDF or a 1-hour video takes minutes. An HTTP request can't wait that long. |
 | **Reranker (cross-encoder)** | P3 | Re-scores the top ~50 hybrid search results against the question and keeps the best few (model is a candidate, chosen by ADR in P3) | Vector search compares precomputed vectors and misses fine details. A cross-encoder reads the question and chunk together, so the chunks the LLM sees are more relevant. |
 | **Neo4j** | P5 | Stores entities and relationships | Multi-hop questions ("who owns tools that depend on X?") are natural graph traversals and awkward as SQL joins over chunks. |
 | **Agent orchestrator** | P6 | Plans multi-step goals and calls tools | Some goals need several steps, data queries and actions, which one prompt can't do reliably. |
@@ -68,7 +79,7 @@ All ports are bound to `127.0.0.1`.
 | **GitHub Actions** | P0/P4 | Lint, tests, eval gates on every PR | Catches regressions, including answer-quality regressions, before merge. |
 
 ## Local infrastructure (laptop)
-Everything except the cloud LLM APIs runs in **Docker Compose**: web, api, worker, postgres, redis, neo4j, langfuse (and its own db). Expect high RAM use once all services are on. Compose profiles (decided in a later phase) can start only what the current phase needs.
+Everything except the cloud LLM APIs runs in **Docker Compose**: web, api, worker, postgres, neo4j, langfuse (and its own db). Expect high RAM use once all services are on. Compose profiles (decided in a later phase) can start only what the current phase needs.
 
 ## Data flows
 1. **Ingest:** upload → API stores the file → job queued → worker parses, describes figures, transcribes, chunks, embeds and extracts entities → Postgres + Neo4j.

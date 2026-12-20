@@ -1,6 +1,6 @@
 # Progress
 
-**Current phase:** P2 Document & video intelligence (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
+**Current phase:** P2 closing (all steps done, PR pending), then P3 Hybrid search + reranking (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
 **Last updated:** 2026-12-20
 
 ## Done
@@ -33,8 +33,15 @@
 - [x] 6. Video: faster-whisper + PyAV, time-window chunks (`ingest/transcribe.py`, `ingest/video.py`, `ingest_video` job; upload streams to disk and sniffs PDF vs MP4; `/search` and `/ask` sources carry `start_s`/`end_s`; 182 tests; checked live: a synthetic 37 s spoken MP4 through nginx → worker → search. Decoder is PyAV (ADR 0024 addendum), pinned `av<19` because PyAV 19 broke faster-whisper 1.2.1; a real-decoder test guards the pin)
 - [x] 7. Video citations, player seeks (sources labelled `time="mm:ss"`; model cites `[mm:ss]`; `cited_times`/`invalid_times` in the `done` event; `VideoPlayer.tsx` seeks via `currentTime` over Range requests; windows now 30 s; 202 tests; checked in headless Chrome with real Gemini: badge click seeks to 25 s / 45 s in the same `<video>`, re-seeks after scrubbing)
 - [x] 7b. Per-sentence video timestamps + UI redesign (2026-12-20). Bug: a summary cited `[00:00]` for everything because a chunk kept only its start time. Fix: migration 0004 `chunks.segments` (jsonb, one `{s,e,t}` per sentence), prompt shows `[mm:ss] sentence` lines, `POST /documents/{id}/reprocess`, `GET /documents/{id}/transcript`. Real Gemini now cites 00:02 / 00:14 / 00:26 on `meeting.mp4` (true topic starts 0 / 14.2 / 26.7). UI rebuilt with React components + Tailwind v4 (ADR 0026): 3-pane layout, follow-system dark mode, clickable `[mm:ss]` chips, per-sentence times in source cards, transcript panel that follows the video. 219 tests; checked in headless Chrome (dark/light/phone)
-- [ ] 8. Evals (table set, video set), measured
-- [ ] 9. CI, `docs/learning/phase-2.md`, ARCHITECTURE, PR
+- [x] 8. Evals: verified by hand by the owner (2026-12-20): table citation highlights the right box, video citation jumps to the right second. **Harness numbers not recorded**, so nothing from P2 is citable yet; the golden set and measurements move to P3 step 1 (same treatment as P1 step 7)
+- [x] 9. CI (compose-smoke now checks upload = 202 and non-PDF = 415; the worker already starts in `compose up --wait`), `docs/learning/phase-2.md`, ARCHITECTURE "after P2" (also fixed the stale Redis lines: ADR 0021 uses Postgres). PR `phase-2/doc-video-intelligence` → `develop`: waiting for the user to confirm commit and push
+
+## P3 prerequisites (measure first, from P2)
+- [ ] Golden set (`evals/p3/golden.jsonl`) incl. table, scan, figure and video questions; first real hit@k / MRR / latency numbers for P1 and P2
+- [ ] Docling s/page on a real multi-page PDF (only a 1-page synthetic one measured: ~4.9 s)
+- [ ] Whisper real-time factor on a real 10+ minute video (only a 37 s synthetic clip: 0.20)
+- [ ] Window size 15 / 30 / 60 s compared on retrieval only
+- [ ] pypdf vs Docling baseline per chunk kind (`PDF_PARSER=pypdf` gives the P1 path)
 
 ## Open questions
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.

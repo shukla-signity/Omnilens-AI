@@ -1,7 +1,7 @@
 """Group Whisper's short segments into time windows that are worth embedding.
 
 Whisper returns one segment per phrase (2-8 s). "Yes, let's do that." embedded alone means
-nothing, so consecutive segments are merged into windows of about a minute. Each window keeps
+nothing, so consecutive segments are merged into windows of about 30 seconds. Each window keeps
 the start of its first segment and the end of its last, so a citation can say "at 02:15" and
 the player can seek to it (step 7).
 
@@ -18,7 +18,10 @@ from dataclasses import dataclass
 
 from omnilens_api.ingest.transcribe import Segment
 
-DEFAULT_TARGET_S = 60.0
+# 30 s, not 60: a citation seeks the player to the START of a chunk, so a window's length is
+# how early the jump can land. ~30 s is ~75 spoken words: still enough context to embed.
+# Starting value; step 8 measures it against seeking to the best segment inside a chunk.
+DEFAULT_TARGET_S = 30.0
 DEFAULT_MAX_CHARS = 1000
 
 

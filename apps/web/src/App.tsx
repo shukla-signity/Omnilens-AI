@@ -11,36 +11,98 @@ import {
   isPdfSource,
   type PdfSource,
 } from './api'
+import { VideoPlayer } from './VideoPlayer'
 
 // pdf.js is large (~0.6 MB of JS plus its worker). Loading it lazily keeps it out of the
 // first page load: the browser fetches it the first time a source is opened.
 const PdfViewer = lazy(() => import('./PdfViewer').then((m) => ({ default: m.PdfViewer })))
+
+/** What the right-hand panel shows: a PDF page with a highlight, or a video at a moment. */
+type Viewing =
+  | { kind: 'pdf'; source: PdfSource }
+  | { kind: 'video'; source: Source; at: number; nonce: number }
 
 type Answer = {
   question: string
   text: string
   sources: Source[]
   status: 'streaming' | 'done' | 'error'
-  cited: number[]
+  cited: number[] // pages
   invalid: number[]
+  citedTimes: number[] // seconds
+  invalidTimes: number[]
   timings?: Timings
   error?: string
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
+// One time is mm:ss or h:mm:ss. A bracket holds one or several ("[00:25, 00:45]"), like pages.
+// Models write the list form even when asked for one time per bracket, so both are accepted.
+const TIME = String.raw`(?:\d+:)?\d{1,2}:\d{2}`
+const CITATION = new RegExp(
+  String.raw`(\[pages?\s+\d+(?:\s*(?:[,\-–&]|and)\s*\d+)*\]|\[\s*${TIME}(?:\s*(?:[,;&\-–]|and)\s*${TIME})*\s*\])`,
+  'i',
+)
+const ONE_TIME = new RegExp(`(${TIME})`)
+
+/** "1:02:05" -> 3725. */
+function toSeconds(time: string): number {
+  const [s, m, h] = time.split(':').reverse().map(Number)
+  return (h ?? 0) * 3600 + m * 60 + s
+}
+
+/** The first retrieved video chunk whose span contains this second (1 s slack, like the API). */
+function chunkAt(sources: Source[], seconds: number): Source | undefined {
+  return sources.find(
+    (s) => s.start_s !== null && s.end_s !== null && s.start_s - 1 <= seconds && seconds <= s.end_s,
+  )
+}
+
 /**
- * Turn "[page 3]" in the answer into a badge; everything else stays text. A badge whose page
- * matches a retrieved source becomes a button that opens that source in the viewer.
+ * Turn "[page 3]" and "[01:30]" in the answer into badges; everything else stays text. A badge
+ * that matches a retrieved source becomes a button: a page opens the PDF viewer, a time opens
+ * the video player at that second. A time inside a retrieved chunk is playable; one outside
+ * every chunk (invented by the model) stays plain, like a page that was never retrieved.
  */
-function renderAnswer(text: string, sources: Source[], open: (s: Source) => void) {
-  return text.split(/(\[pages?\s+\d+(?:\s*(?:[,\-–&]|and)\s*\d+)*\])/i).map((part, i) => {
-    if (!/^\[pages?\s/i.test(part)) return part
+function renderAnswer(
+  text: string,
+  sources: Source[],
+  openPage: (s: Source) => void,
+  openTime: (seconds: number) => void,
+) {
+  return text.split(CITATION).map((part, i) => {
+    if (!CITATION.test(part)) return part
+    if (!/^\[pages?\s/i.test(part)) {
+      // "[00:25, 00:45]" -> "[", button, ", ", button, "]": each time is its own button.
+      return (
+        <span key={i}>
+          [
+          {part
+            .slice(1, -1)
+            .split(ONE_TIME)
+            .map((piece, j) => {
+              if (!ONE_TIME.test(piece)) return piece
+              const seconds = toSeconds(piece)
+              return chunkAt(sources, seconds) ? (
+                <button key={j} type="button" className="cite" onClick={() => openTime(seconds)}>
+                  {piece}
+                </button>
+              ) : (
+                <mark key={j} className="cite">
+                  {piece}
+                </mark>
+              )
+            })}
+          ]
+        </span>
+      )
+    }
     const page = Number(part.match(/\d+/)?.[0])
     // Sources arrive nearest first, so the first match is the best chunk on that page.
     const source = sources.find((s) => s.page_number === page)
     return source ? (
-      <button key={i} type="button" className="cite" onClick={() => open(source)}>
+      <button key={i} type="button" className="cite" onClick={() => openPage(source)}>
         {part}
       </button>
     ) : (
@@ -60,7 +122,7 @@ function App() {
   const [scope, setScope] = useState<number | null>(null) // null = all documents
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
-  const [viewing, setViewing] = useState<PdfSource | null>(null) // source shown in the PDF viewer
+  const [viewing, setViewing] = useState<Viewing | null>(null) // what the side panel shows
   const abortRef = useRef<AbortController | null>(null)
 
   async function refreshDocs() {
@@ -110,9 +172,21 @@ function App() {
     }
   }
 
-  // Only sources on a PDF page can be shown in the viewer (video has its own player, step 7).
+  // A PDF source opens the page viewer; a video source opens the player at its start.
   function openSource(s: Source) {
-    if (isPdfSource(s)) setViewing(s)
+    if (isPdfSource(s)) setViewing({ kind: 'pdf', source: s })
+    else playFrom(s, s.start_s ?? 0)
+  }
+
+  function playFrom(source: Source, at: number) {
+    // nonce: a new value per click, so choosing the same time twice still seeks twice.
+    setViewing((v) => ({ kind: 'video', source, at, nonce: (v?.kind === 'video' ? v.nonce : 0) + 1 }))
+  }
+
+  // A cited time: play the retrieved chunk that contains it, from exactly that second.
+  function openTime(seconds: number) {
+    const source = chunkAt(answer?.sources ?? [], seconds)
+    if (source) playFrom(source, seconds)
   }
 
   async function onAsk(e: React.FormEvent) {
@@ -122,7 +196,12 @@ function App() {
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    setAnswer({ question: q, text: '', sources: [], status: 'streaming', cited: [], invalid: [] })
+    setAnswer({ question: q, text: '', sources: [], status: 'streaming',
+      cited: [],
+      invalid: [],
+      citedTimes: [],
+      invalidTimes: [],
+    })
     setViewing(null)
     try {
       for await (const ev of ask(q, scope, controller.signal)) {
@@ -228,7 +307,7 @@ function App() {
           <article className="answer">
             <h3>{answer.question}</h3>
             <p className="answer-text">
-              {renderAnswer(answer.text, answer.sources, openSource)}
+              {renderAnswer(answer.text, answer.sources, openSource, openTime)}
               {answer.status === 'streaming' && <span className="cursor">▍</span>}
             </p>
             {answer.status === 'error' && (
@@ -240,6 +319,12 @@ function App() {
               <p className="warn">
                 Cited page(s) {answer.invalid.join(', ')} were not among the retrieved sources; treat
                 with caution.
+              </p>
+            )}
+            {answer.invalidTimes.length > 0 && (
+              <p className="warn">
+                Cited time(s) {answer.invalidTimes.map(formatTime).join(', ')} were not within the
+                retrieved video sources; treat with caution.
               </p>
             )}
             {answer.timings && (
@@ -257,7 +342,7 @@ function App() {
                       key={s.chunk_id}
                       className={[
                         s.page_number !== null && answer.cited.includes(s.page_number) ? 'cited' : '',
-                        viewing?.chunk_id === s.chunk_id ? 'viewing' : '',
+                        viewing?.source.chunk_id === s.chunk_id ? 'viewing' : '',
                       ].join(' ')}
                     >
                       <strong>
@@ -269,11 +354,13 @@ function App() {
                       <span className="muted">
                         {s.kind} · distance {s.distance}
                       </span>{' '}
-                      {s.page_number !== null && (
-                        <button type="button" className="link" onClick={() => openSource(s)}>
-                          {s.bbox ? 'Show region' : 'Show page'}
-                        </button>
-                      )}
+                      <button type="button" className="link" onClick={() => openSource(s)}>
+                        {s.page_number === null
+                          ? `Play from ${formatTime(s.start_s ?? 0)}`
+                          : s.bbox
+                            ? 'Show region'
+                            : 'Show page'}
+                      </button>
                       <p>{s.content}</p>
                     </li>
                   ))}
@@ -285,10 +372,24 @@ function App() {
       </section>
       </div>
 
-      {viewing && (
+      {viewing?.kind === 'pdf' && (
         <Suspense fallback={<aside className="viewer muted">Loading viewer…</aside>}>
-          <PdfViewer key={viewing.chunk_id} source={viewing} onClose={() => setViewing(null)} />
+          <PdfViewer
+            key={viewing.source.chunk_id}
+            source={viewing.source}
+            onClose={() => setViewing(null)}
+          />
         </Suspense>
+      )}
+      {viewing?.kind === 'video' && (
+        <VideoPlayer
+          // One player per video: switching citations of the same video just seeks.
+          key={viewing.source.document_id}
+          source={viewing.source}
+          at={viewing.at}
+          nonce={viewing.nonce}
+          onClose={() => setViewing(null)}
+        />
       )}
     </main>
   )
@@ -306,6 +407,8 @@ function apply(a: Answer, ev: AskEvent): Answer {
         status: 'done',
         cited: ev.cited_pages,
         invalid: ev.invalid_citations,
+        citedTimes: ev.cited_times,
+        invalidTimes: ev.invalid_times,
         timings: ev.timings_ms,
       }
     case 'error':

@@ -24,6 +24,7 @@ from omnilens_api.prompting import (
     SYSTEM_PROMPT,
     build_user_prompt,
     check_citations,
+    check_time_citations,
 )
 from omnilens_api.retrieval import search
 
@@ -89,6 +90,8 @@ async def ask(
                 {
                     "cited_pages": [],
                     "invalid_citations": [],
+                    "cited_times": [],
+                    "invalid_times": [],
                     "timings_ms": {"retrieve": retrieve_ms, "ttft": None, "total": _ms(started)},
                 },
             )
@@ -113,12 +116,16 @@ async def ask(
             yield _event("error", {"message": message})
             return
 
-        cited, invalid = check_citations("".join(parts), hits)
+        answer_text = "".join(parts)
+        cited, invalid = check_citations(answer_text, hits)
+        times, invalid_times = check_time_citations(answer_text, hits)
         yield _event(
             "done",
             {
                 "cited_pages": cited,
                 "invalid_citations": invalid,
+                "cited_times": times,  # seconds into the video
+                "invalid_times": invalid_times,
                 "timings_ms": {"retrieve": retrieve_ms, "ttft": ttft_ms, "total": _ms(started)},
             },
         )

@@ -96,7 +96,14 @@ export type Timings = { retrieve: number; ttft: number | null; total: number }
 export type AskEvent =
   | { type: 'sources'; sources: Source[] }
   | { type: 'token'; text: string }
-  | { type: 'done'; cited_pages: number[]; invalid_citations: number[]; timings_ms: Timings }
+  | {
+      type: 'done'
+      cited_pages: number[]
+      invalid_citations: number[]
+      cited_times: number[] // seconds into a video
+      invalid_times: number[]
+      timings_ms: Timings
+    }
   | { type: 'error'; message: string }
 
 /**

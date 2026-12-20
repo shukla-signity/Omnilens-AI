@@ -22,7 +22,9 @@ export type DocumentInfo = {
   sha256: string
   status: 'queued' | 'processing' | 'ready' | 'failed'
   error: string | null
-  page_count: number | null // unknown until the worker has read the PDF
+  media_type: 'pdf' | 'video'
+  page_count: number | null // PDFs only; unknown until the worker has read the file
+  duration_s: number | null // videos only; known once transcribed
   chunk_count: number
 }
 
@@ -41,10 +43,29 @@ async function errorMessage(resp: Response): Promise<string> {
   return `${resp.status} ${resp.statusText}`
 }
 
+/** Text for any thrown value, for showing in the UI. */
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
 export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[]> {
   const resp = await fetch('/api/documents', { signal })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo[]
+}
+
+/** Run ingestion again on a stored file (e.g. a video processed before sentence times existed). */
+export async function reprocessDocument(id: number): Promise<DocumentInfo> {
+  const resp = await fetch(`/api/documents/${id}/reprocess`, { method: 'POST' })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as DocumentInfo
+}
+
+export type TranscriptLine = { start_s: number; end_s: number; text: string }
+
+/** Every sentence of a video, each with its own time, for the player's side panel. */
+export async function fetchTranscript(id: number, signal?: AbortSignal): Promise<TranscriptLine[]> {
+  const resp = await fetch(`/api/documents/${id}/transcript`, { signal })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as TranscriptLine[]
 }
 
 export async function uploadDocument(file: File): Promise<UploadResult> {
@@ -60,16 +81,44 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
 // Region on the page as fractions (0..1) of its width/height, origin top-left.
 export type BBox = { l: number; t: number; r: number; b: number }
 
+/** One spoken sentence of a video with its own time (seconds). */
+export type Segment = { s: number; e: number; t: string }
+
 export type Source = {
   n: number
   chunk_id: number
   document_id: number
   filename: string
-  page_number: number
+  page_number: number | null // null for video transcript chunks
   distance: number
   content: string
   kind: 'text' | 'table' | 'figure' | 'scan' | 'transcript'
   bbox: BBox | null // null when the parser could not tell where it was
+  start_s: number | null // transcript chunks: seconds into the video
+  end_s: number | null
+  segments: Segment[] | null // transcript chunks: each sentence with its own time
+}
+
+/** A source that sits on a PDF page (everything except a video transcript chunk). */
+export type PdfSource = Source & { page_number: number }
+export const isPdfSource = (s: Source): s is PdfSource => s.page_number !== null
+
+/** 92.4 -> "01:32", 3725 -> "1:02:05": how a time is shown to a person. */
+export function formatTime(seconds: number): string {
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/** The first retrieved video chunk whose span contains this second (1 s slack, like the API). */
+export function chunkAt(sources: Source[], seconds: number): Source | undefined {
+  return sources.find(
+    (s) => s.start_s !== null && s.end_s !== null && s.start_s - 1 <= seconds && seconds <= s.end_s,
+  )
 }
 
 export type Timings = { retrieve: number; ttft: number | null; total: number }
@@ -77,7 +126,14 @@ export type Timings = { retrieve: number; ttft: number | null; total: number }
 export type AskEvent =
   | { type: 'sources'; sources: Source[] }
   | { type: 'token'; text: string }
-  | { type: 'done'; cited_pages: number[]; invalid_citations: number[]; timings_ms: Timings }
+  | {
+      type: 'done'
+      cited_pages: number[]
+      invalid_citations: number[]
+      cited_times: number[] // seconds into a video
+      invalid_times: number[]
+      timings_ms: Timings
+    }
   | { type: 'error'; message: string }
 
 /**

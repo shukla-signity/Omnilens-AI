@@ -1,7 +1,7 @@
 # Progress
 
 **Current phase:** P2 Document & video intelligence (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-20
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
@@ -30,8 +30,9 @@
 - [x] 3. Docling parsing: tables as markdown + bboxes (`ingest/layout.py`, `chunk_blocks`; 115 tests + 4 real-Docling integration tests; worker image has CPU torch + fonts; ~4.9 s/page warm, measured on a 1-page PDF only, benchmark a real PDF in step 8)
 - [x] 4. VLM figure descriptions and scanned pages (`ingest/vision.py`, migration 0003 adds chunk kind `scan`; 129 tests + 7 real-Docling integration tests; checked live with Gemini on a scan and a chart)
 - [x] 5. bbox citations + react-pdf highlight (`kind`/`bbox` in `/search` and `/ask` sources; `GET /documents/{id}/file` with Range/206; lazy-loaded `PdfViewer.tsx` draws the box with CSS percentages; clickable `[page N]` badges; nginx `.mjs` MIME fix for the pdf.js worker; 134 tests; checked in headless Chrome through nginx on the synthetic table PDF: overlay at exactly the stored fractions)
-- [ ] 6. Video: ffmpeg + faster-whisper, time-window chunks
-- [ ] 7. Video citations, player seeks
+- [x] 6. Video: faster-whisper + PyAV, time-window chunks (`ingest/transcribe.py`, `ingest/video.py`, `ingest_video` job; upload streams to disk and sniffs PDF vs MP4; `/search` and `/ask` sources carry `start_s`/`end_s`; 182 tests; checked live: a synthetic 37 s spoken MP4 through nginx → worker → search. Decoder is PyAV (ADR 0024 addendum), pinned `av<19` because PyAV 19 broke faster-whisper 1.2.1; a real-decoder test guards the pin)
+- [x] 7. Video citations, player seeks (sources labelled `time="mm:ss"`; model cites `[mm:ss]`; `cited_times`/`invalid_times` in the `done` event; `VideoPlayer.tsx` seeks via `currentTime` over Range requests; windows now 30 s; 202 tests; checked in headless Chrome with real Gemini: badge click seeks to 25 s / 45 s in the same `<video>`, re-seeks after scrubbing)
+- [x] 7b. Per-sentence video timestamps + UI redesign (2026-12-20). Bug: a summary cited `[00:00]` for everything because a chunk kept only its start time. Fix: migration 0004 `chunks.segments` (jsonb, one `{s,e,t}` per sentence), prompt shows `[mm:ss] sentence` lines, `POST /documents/{id}/reprocess`, `GET /documents/{id}/transcript`. Real Gemini now cites 00:02 / 00:14 / 00:26 on `meeting.mp4` (true topic starts 0 / 14.2 / 26.7). UI rebuilt with React components + Tailwind v4 (ADR 0026): 3-pane layout, follow-system dark mode, clickable `[mm:ss]` chips, per-sentence times in source cards, transcript panel that follows the video. 219 tests; checked in headless Chrome (dark/light/phone)
 - [ ] 8. Evals (table set, video set), measured
 - [ ] 9. CI, `docs/learning/phase-2.md`, ARCHITECTURE, PR
 
@@ -39,6 +40,12 @@
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
 ## Later (ideas, not in the current phase)
+- **P2 step 8: window size no longer limits jump precision.** A citation now carries the time of the exact sentence (segments), so 30 s windows only affect retrieval context. Step 8 can compare window sizes (15/30/60 s) on retrieval quality alone. Videos processed before migration 0004 have no `segments` until reprocessed (the sidebar has a reprocess button per document).
+- **Web: no component tests yet.** The UI is verified with headless-Chrome scripts, not a committed test suite. A regression of this kind (the PDF box off by 32 px after a refactor) was caught only because the script compares the box with the API's stored fractions. Worth a small Playwright test in CI if the UI keeps growing.
+- **P2 step 7 lesson: models write citation lists.** Gemini wrote `[00:25, 00:45]` (several times in one bracket); the first parser only took one, so the citation silently vanished. Both ends (`prompting.py`, `App.tsx`) now accept `, ; & - and`; the prompt also asks for one time per bracket. Real-model output is the test that matters: add citation-format checks to the step 8 evals.
+- **P2 step 6 measurements (one synthetic 37 s clip, 1 CPU-only laptop; not citable as a benchmark):** `small` int8 transcribed it in 7.4 s, real-time factor 0.20 (about 5x faster than playback), model load ~2 s warm, first download ~140 s. Re-measure on a real 10+ minute meeting in step 8 before putting any number on a resume.
+- **Video formats:** only ISO-base-media files (MP4, MOV: `ftyp` header) are accepted. WebM/MKV (what screen recorders often produce) are rejected with 415 until we add their signature; PyAV could read them.
+- **Upload size is enforced twice:** nginx caps the body at 210 MB; the API then applies 25 MB (PDF) / 200 MB (video). Starlette has already spooled the whole body to disk before the API sees it, so the API check saves storage, not bandwidth.
 - **P2: citations are page-level.** The LLM cites `[page N]`; a badge opens the best-ranked source on that page. When two sources share a page, the badge can't say which one the model meant. Option: cite `[source n]` instead and map n → chunk (a prompt + parser change; measure citation accuracy before/after in evals).
 - ~~nginx DNS caching~~ **Fixed 2026-12-19** (it bit after a rebuild gave the API a new IP): `resolver 127.0.0.11 valid=10s` + the upstream in a variable + an explicit `rewrite` for the `/api` prefix. Verified by forcing the API onto a new IP: nginx followed without a restart.
 - **P2: vision retry cost.** A job that fails on a vision quota error re-runs Docling and the vision calls that already succeeded. Cache descriptions per (document, image hash) if the free-tier quota makes this hurt.

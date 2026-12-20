@@ -18,12 +18,15 @@ class HitOut(BaseModel):
     chunk_id: int
     document_id: int
     filename: str
-    page_number: int
+    page_number: int | None  # None for video transcript chunks
     chunk_index: int
     distance: float
     content: str
     kind: str
     bbox: dict[str, float] | None  # page fractions, top-left origin; None = location unknown
+    start_s: float | None  # transcript chunks: seconds into the video
+    end_s: float | None
+    segments: list[dict] | None  # transcript chunks: one {s, e, t} per sentence
 
 
 class SearchOut(BaseModel):

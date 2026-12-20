@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from omnilens_api.config import (
     MAX_UPLOAD_BYTES,
+    MAX_VIDEO_UPLOAD_BYTES,
     database_url,
     embedding_cache_dir,
     gemini_api_key,
@@ -26,6 +27,7 @@ def create_app(
     llm: LLMProvider | None = None,
     uploads: Path | None = None,
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
+    max_video_upload_bytes: int = MAX_VIDEO_UPLOAD_BYTES,
 ) -> FastAPI:
     """Build the app. Tests pass a fake `embedder` and `llm` and a temp `uploads` directory."""
 
@@ -44,6 +46,7 @@ def create_app(
         app.state.uploads_dir = uploads or uploads_dir()
         app.state.uploads_dir.mkdir(parents=True, exist_ok=True)
         app.state.max_upload_bytes = max_upload_bytes
+        app.state.max_video_upload_bytes = max_video_upload_bytes
         yield
         await app.state.engine.dispose()  # close pooled connections cleanly
 

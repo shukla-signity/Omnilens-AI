@@ -26,8 +26,16 @@ def uploads_dir() -> Path:
     return Path(os.environ.get("UPLOADS_DIR", "~/.local/share/omnilens/uploads")).expanduser()
 
 
-# Largest PDF we accept. nginx's client_max_body_size must be at least this.
+# Largest PDF we accept. nginx's client_max_body_size must be at least the LARGER of the two.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+# Largest video. Streamed to disk while it arrives, so this is not held in memory.
+MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+def whisper_model() -> str:
+    """faster-whisper model size: tiny, base, small, medium... (ADR 0024). Bigger = slower
+    and more accurate; `small` is the laptop-CPU compromise. Change it in .env."""
+    return os.environ.get("WHISPER_MODEL") or "small"
 
 
 def gemini_api_key() -> str | None:

@@ -22,19 +22,28 @@ from omnilens_api.config import (
     gemini_model,
     max_vlm_calls,
     uploads_dir,
+    whisper_model,
 )
 from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
 from omnilens_api.ingest.layout import DoclingParser, PdfParser, PypdfParser
-from omnilens_api.ingest.pipeline import PermanentIngestError, ingest_pdf, set_status
+from omnilens_api.ingest.pipeline import (
+    PermanentIngestError,
+    ingest_pdf,
+    ingest_video,
+    set_status,
+)
+from omnilens_api.ingest.transcribe import Transcriber, WhisperTranscriber
 from omnilens_api.llm.base import LLMProvider
 from omnilens_api.llm.gemini import GeminiProvider
 
 log = logging.getLogger("omnilens.worker")
 
 POLL_INTERVAL_S = 1.0
-# Must be longer than the slowest legitimate job (later: Docling and Whisper on CPU).
-LEASE_TIMEOUT_S = 30 * 60
+# A job claimed longer ago than this is assumed to belong to a dead worker and is handed to
+# another one. So it MUST be longer than the slowest legitimate job: Whisper on a laptop CPU
+# takes roughly as long as the video, so 3 hours covers a 2-hour recording with margin.
+LEASE_TIMEOUT_S = 3 * 60 * 60
 
 
 @dataclass
@@ -47,6 +56,7 @@ class Context:
     parser: PdfParser = field(default_factory=PypdfParser)
     llm: LLMProvider | None = None  # vision model for figures and scans; None = skip them
     max_vlm_calls: int = 20
+    transcriber: Transcriber | None = None  # speech-to-text for videos; None = videos fail
 
 
 Handler = Callable[[Context, AsyncConnection, jobs.Job], Awaitable[None]]
@@ -64,7 +74,18 @@ async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) 
     )
 
 
-HANDLERS: dict[str, Handler] = {"ingest_pdf": handle_ingest_pdf}
+async def handle_ingest_video(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
+    if ctx.transcriber is None:
+        raise PermanentIngestError(
+            "This worker has no speech-to-text model (the `whisper` dependency group is missing)"
+        )
+    await ingest_video(conn, ctx.embedder, ctx.transcriber, ctx.uploads, job.payload["document_id"])
+
+
+HANDLERS: dict[str, Handler] = {
+    "ingest_pdf": handle_ingest_pdf,
+    "ingest_video": handle_ingest_video,
+}
 
 
 async def run_once(ctx: Context) -> bool:
@@ -97,6 +118,17 @@ async def run_once(ctx: Context) -> bool:
         return True
 
 
+async def _load_transcriber() -> Transcriber | None:
+    size = whisper_model()
+    log.info("loading speech-to-text model: faster-whisper %s", size)
+    try:
+        # Downloads ~480 MB into the `models` volume on the very first run.
+        return await asyncio.to_thread(WhisperTranscriber.load, size, embedding_cache_dir())
+    except ImportError:
+        log.warning("faster-whisper is not installed: video uploads will fail")
+        return None
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     engine = make_engine(database_url())
@@ -111,7 +143,8 @@ async def main() -> None:
     key = gemini_api_key()
     llm = GeminiProvider(key, gemini_model()) if key else None
     log.info("vision model: %s", gemini_model() if llm else "none (figures and scans skipped)")
-    ctx = Context(engine, embedder, uploads_dir(), parser, llm, max_vlm_calls())
+    transcriber = await _load_transcriber()
+    ctx = Context(engine, embedder, uploads_dir(), parser, llm, max_vlm_calls(), transcriber)
 
     # `docker compose stop` sends SIGTERM: finish the current job, then exit cleanly.
     stop = asyncio.Event()

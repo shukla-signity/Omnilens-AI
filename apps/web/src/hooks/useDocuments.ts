@@ -1,0 +1,82 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  errorText,
+  listDocuments,
+  reprocessDocument,
+  uploadDocument,
+  type DocumentInfo,
+} from '../api'
+
+export type Notice = { tone: 'ok' | 'error'; text: string }
+
+/** The document list: loading it, polling while files are processed, upload, reprocess. */
+export function useDocuments() {
+  const [docs, setDocs] = useState<DocumentInfo[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [notice, setNotice] = useState<Notice | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setDocs(await listDocuments())
+      setLoadError(null)
+    } catch (err) {
+      setLoadError(errorText(err))
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    listDocuments(controller.signal)
+      .then(setDocs)
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setLoadError(errorText(err))
+      })
+    return () => controller.abort()
+  }, [])
+
+  // While any document is still being processed, re-check every 2 s (simple polling).
+  const pending = docs.some((d) => d.status === 'queued' || d.status === 'processing')
+  useEffect(() => {
+    if (!pending) return
+    const timer = setInterval(() => void refresh(), 2000)
+    return () => clearInterval(timer)
+  }, [pending, refresh])
+
+  const upload = useCallback(
+    async (file: File) => {
+      setUploading(true)
+      setNotice(null)
+      try {
+        const r = await uploadDocument(file)
+        setNotice({
+          tone: 'ok',
+          text: r.already_uploaded
+            ? `${r.filename} was already uploaded.`
+            : `${r.filename} uploaded. Processing in the background…`,
+        })
+        await refresh()
+      } catch (err) {
+        setNotice({ tone: 'error', text: `Upload failed: ${errorText(err)}` })
+      } finally {
+        setUploading(false)
+      }
+    },
+    [refresh],
+  )
+
+  const reprocess = useCallback(
+    async (id: number) => {
+      setNotice(null)
+      try {
+        await reprocessDocument(id)
+        await refresh()
+      } catch (err) {
+        setNotice({ tone: 'error', text: `Could not reprocess: ${errorText(err)}` })
+      }
+    },
+    [refresh],
+  )
+
+  return { docs, loadError, uploading, notice, dismissNotice: () => setNotice(null), upload, reprocess }
+}

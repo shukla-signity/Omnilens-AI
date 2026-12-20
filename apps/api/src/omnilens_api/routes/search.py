@@ -26,6 +26,7 @@ class HitOut(BaseModel):
     bbox: dict[str, float] | None  # page fractions, top-left origin; None = location unknown
     start_s: float | None  # transcript chunks: seconds into the video
     end_s: float | None
+    segments: list[dict] | None  # transcript chunks: one {s, e, t} per sentence
 
 
 class SearchOut(BaseModel):

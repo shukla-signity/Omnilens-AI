@@ -14,7 +14,7 @@ EF_SEARCH = 40
 _SELECT = """
     WITH nearest AS (
         SELECT id, document_id, page_number, chunk_index, content, kind, bbox,
-               start_s, end_s, embedding <=> CAST(:query AS vector) AS distance
+               start_s, end_s, segments, embedding <=> CAST(:query AS vector) AS distance
         FROM chunks
         {where}
         ORDER BY embedding <=> CAST(:query AS vector)
@@ -42,6 +42,9 @@ class Hit:
     # Transcript chunks: where in the video this text was spoken, in seconds.
     start_s: float | None = None
     end_s: float | None = None
+    # Transcript chunks: [{"s", "e", "t"}, ...], one entry per sentence with its own time.
+    # None for PDFs and for videos processed before segments were stored.
+    segments: list[dict] | None = None
 
 
 async def search(
@@ -84,6 +87,7 @@ async def search(
             bbox=r.bbox,  # psycopg decodes jsonb into a dict for us
             start_s=r.start_s,
             end_s=r.end_s,
+            segments=r.segments,  # jsonb -> list of dicts
         )
         for r in rows
     ]

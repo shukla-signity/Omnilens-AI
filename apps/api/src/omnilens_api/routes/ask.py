@@ -76,6 +76,7 @@ async def ask(
             "bbox": h.bbox,
             "start_s": h.start_s,
             "end_s": h.end_s,
+            "segments": h.segments,
         }
         for i, h in enumerate(hits, start=1)
     ]

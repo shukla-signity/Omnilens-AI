@@ -31,6 +31,9 @@ class VideoChunk:
     content: str
     start_s: float
     end_s: float
+    # The sentences this window was built from, each with its own time. start_s/end_s only say
+    # where the WINDOW is; these say where each sentence is, which is what a citation needs.
+    segments: list[Segment]
 
 
 def window_segments(
@@ -61,6 +64,7 @@ def window_segments(
                 content=" ".join(s.text for s in window),
                 start_s=window[0].start_s,
                 end_s=window[-1].end_s,
+                segments=window,
             )
         )
         if end >= n:

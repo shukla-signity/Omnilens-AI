@@ -16,10 +16,11 @@ You answer questions about the user's documents using ONLY the numbered sources 
 Rules:
 1. Use only facts stated in the sources. Do not use outside knowledge.
 2. After each statement, cite where it came from. For a source with a page attribute, write \
-[page N]. For a video source, which has a time attribute instead, write that time in \
-square brackets, exactly as given, e.g. [01:30]; put each time in its own brackets. Use \
-only the page or time of the source that supports the statement. Examples: \
-"The warranty lasts two years [page 4]." and "The office moves in March [02:15]."
+[page N]. For a video source, every line starts with its own time in square brackets: cite \
+the time of the line that supports the statement, written exactly as shown, e.g. [01:30]. \
+(If a video source's lines have no times, use its time attribute.) Put each time in its own \
+brackets, and never cite a page or time of a source that does not support the statement. \
+Examples: "The warranty lasts two years [page 4]." and "The office moves in March [02:15]."
 3. If the sources do not contain the answer, say exactly: "I don't know based on the \
 provided documents." Do not guess and do not cite anything for things the sources don't say.
 4. Be concise. If sources disagree, say so and cite both pages.
@@ -36,9 +37,19 @@ def _location(hit: Hit) -> str:
     return f'time="{format_time(hit.start_s or 0.0)}"'
 
 
+def _body(hit: Hit) -> str:
+    """What the model reads. A video chunk is shown one sentence per line, each with ITS OWN
+    time, so the model can cite the exact line instead of the chunk's start (which made every
+    citation in a summary read 00:00). Videos processed before segments were stored have none:
+    they fall back to the joined text, and the time attribute is the only time available."""
+    if hit.segments:
+        return "\n".join(f"[{format_time(seg['s'])}] {seg['t']}" for seg in hit.segments)
+    return hit.content
+
+
 def build_user_prompt(question: str, hits: list[Hit]) -> str:
     sources = "\n\n".join(
-        f'<source n="{i}" file="{h.filename}" {_location(h)}>\n{h.content}\n</source>'
+        f'<source n="{i}" file="{h.filename}" {_location(h)}>\n{_body(h)}\n</source>'
         for i, h in enumerate(hits, start=1)
     )
     return f"Sources:\n\n{sources}\n\nQuestion: {question}"

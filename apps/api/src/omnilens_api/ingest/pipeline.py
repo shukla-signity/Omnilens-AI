@@ -199,9 +199,9 @@ async def ingest_video(
         text(
             """
             INSERT INTO chunks (document_id, page_number, chunk_index, content, kind,
-                                start_s, end_s, embedding)
+                                start_s, end_s, segments, embedding)
             VALUES (:document_id, NULL, :chunk_index, :content, 'transcript',
-                    :start_s, :end_s, CAST(:embedding AS vector))
+                    :start_s, :end_s, CAST(:segments AS jsonb), CAST(:embedding AS vector))
             """
         ),
         [
@@ -211,6 +211,10 @@ async def ingest_video(
                 "content": c.content,
                 "start_s": c.start_s,
                 "end_s": c.end_s,
+                # Compact keys: s = start, e = end, t = text (stored once per sentence).
+                "segments": json.dumps(
+                    [{"s": g.start_s, "e": g.end_s, "t": g.text} for g in c.segments]
+                ),
                 "embedding": Vector(v).to_text(),
             }
             for c, v in zip(chunks, vectors, strict=True)

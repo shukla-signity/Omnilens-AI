@@ -32,6 +32,12 @@ class DocumentOut(BaseModel):
     chunk_count: int
 
 
+class TranscriptLine(BaseModel):
+    start_s: float
+    end_s: float
+    text: str
+
+
 class UploadOut(DocumentOut):
     already_uploaded: bool
 
@@ -167,6 +173,81 @@ async def get_document(document_id: int, conn: Conn) -> DocumentOut:
     if row is None:
         raise HTTPException(404, "No such document")
     return DocumentOut(**row._mapping)
+
+
+@router.post("/{document_id}/reprocess", response_model=DocumentOut, status_code=202)
+async def reprocess_document(document_id: int, conn: Conn) -> DocumentOut:
+    """Run ingestion again on a stored file (replaces its chunks; the worker does the work).
+
+    Needed when the pipeline learned something new about files we already hold: videos
+    processed before per-sentence times were stored have no `segments`, and uploading the same
+    file again does nothing for a `ready` document (same hash = same document, no new job).
+    """
+    # ONE statement both checks the state and claims the document, so two clicks at once
+    # cannot queue two jobs: only the first UPDATE finds status 'ready'/'failed'.
+    media_type = (
+        await conn.execute(
+            text(
+                """
+                UPDATE documents SET status = 'queued', error = NULL
+                WHERE id = :id AND status IN ('ready', 'failed')
+                RETURNING media_type
+                """
+            ),
+            {"id": document_id},
+        )
+    ).scalar_one_or_none()
+    if media_type is None:
+        exists = (
+            await conn.execute(text("SELECT 1 FROM documents WHERE id = :id"), {"id": document_id})
+        ).first()
+        await conn.rollback()
+        if exists is None:
+            raise HTTPException(404, "No such document")
+        raise HTTPException(409, "This document is still being processed")
+    await jobs.enqueue(
+        conn,
+        "ingest_pdf" if media_type == "pdf" else "ingest_video",
+        {"document_id": document_id},
+    )
+    await conn.commit()  # status change and job exist together, or not at all
+    row = (await conn.execute(_FIND_BY_ID, {"id": document_id})).one()
+    return DocumentOut(**row._mapping)
+
+
+@router.get("/{document_id}/transcript", response_model=list[TranscriptLine])
+async def get_transcript(document_id: int, conn: Conn) -> list[TranscriptLine]:
+    """Every sentence of a video with its own time, for the player's transcript panel.
+
+    Chunks overlap by one sentence, so the same sentence is stored in two chunks: it is listed
+    once. A video processed before per-sentence times were stored has no `segments`; its
+    chunks are returned instead (coarser, but the panel still works until it is reprocessed).
+    """
+    doc = (
+        await conn.execute(
+            text("SELECT media_type FROM documents WHERE id = :id"), {"id": document_id}
+        )
+    ).first()
+    if doc is None:
+        raise HTTPException(404, "No such document")
+    if doc.media_type != "video":
+        raise HTTPException(404, "Only videos have a transcript")
+    rows = await conn.execute(
+        text(
+            "SELECT start_s, end_s, content, segments FROM chunks"
+            " WHERE document_id = :id ORDER BY chunk_index"
+        ),
+        {"id": document_id},
+    )
+    lines: dict[tuple[float, str], TranscriptLine] = {}  # (start, text) de-duplicates the overlap
+    for r in rows:
+        if r.segments:
+            entries = [(g["s"], g["e"], g["t"]) for g in r.segments]
+        else:
+            entries = [(r.start_s, r.end_s, r.content)]
+        for start, end, line in entries:
+            lines.setdefault((start, line), TranscriptLine(start_s=start, end_s=end, text=line))
+    return sorted(lines.values(), key=lambda t: t.start_s)
 
 
 @router.get("/{document_id}/file")

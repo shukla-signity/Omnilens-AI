@@ -35,6 +35,15 @@ docling = [
     "torch>=2.16",
     "torchvision>=0.29",
 ]
+# Also worker-only (ADR 0024): Whisper speech-to-text. Brings PyAV (FFmpeg's libraries as a
+# Python package), which is how we decode audio out of MP4 files, so no ffmpeg binary is needed.
+whisper = [
+    "faster-whisper>=1.2.1,<2",
+    # faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore"); PyAV 19 removed that
+    # argument, so every video failed with a TypeError. faster-whisper only says "av>=11".
+    # Verified: 18.0.0 works, 19.0.0 breaks. Lift this pin once faster-whisper supports 19.
+    "av>=15,<19",
+]
 
 [tool.uv.sources]
 # PyPI's Linux torch drags in ~4 GB of NVIDIA CUDA libraries. This laptop has no GPU, so take

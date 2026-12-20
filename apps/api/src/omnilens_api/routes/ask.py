@@ -73,6 +73,8 @@ async def ask(
             # The viewer uses these to open the page and outline the exact region.
             "kind": h.kind,
             "bbox": h.bbox,
+            "start_s": h.start_s,
+            "end_s": h.end_s,
         }
         for i, h in enumerate(hits, start=1)
     ]

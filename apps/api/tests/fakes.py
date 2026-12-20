@@ -63,3 +63,41 @@ class FakeLLM:
             yield t
         if self.fail_after is not None and self.fail_after >= len(self.tokens):
             raise self.error
+
+
+class FakeTranscriber:
+    """Returns scripted segments instead of running Whisper. Records what it was given."""
+
+    def __init__(
+        self, segments=None, duration_s: float | None = None, error: Exception | None = None
+    ):
+        from omnilens_api.ingest.transcribe import Segment
+
+        self.segments = (
+            segments
+            if segments is not None
+            else [
+                Segment(0.0, 6.0, "Welcome everyone to the quarterly planning meeting."),
+                Segment(6.0, 14.0, "First topic is the refund policy: customers have thirty days."),
+                Segment(
+                    14.0, 22.0, "Second topic is shipping, which now takes five business days."
+                ),
+            ]
+        )
+        self.duration_s = (
+            duration_s
+            if duration_s is not None
+            else self.segments[-1].end_s
+            if self.segments
+            else 0.0
+        )
+        self.error = error
+        self.paths: list = []
+
+    def transcribe(self, path):
+        from omnilens_api.ingest.transcribe import Transcript
+
+        self.paths.append(path)
+        if self.error:
+            raise self.error
+        return Transcript(self.duration_s, "en", self.segments)

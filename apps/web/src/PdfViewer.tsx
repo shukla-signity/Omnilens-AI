@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
-import type { Source } from './api'
+import type { PdfSource } from './api'
 
 // pdf.js parses PDFs in a Web Worker so a big file doesn't freeze the page. Vite sees this
 // `new URL(..., import.meta.url)` pattern and copies the worker file into the build.
@@ -19,7 +19,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 ).toString()
 
 type Props = {
-  source: Source
+  source: PdfSource
   onClose: () => void
 }
 

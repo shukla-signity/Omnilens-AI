@@ -69,6 +69,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       MAX_VLM_CALLS: ${MAX_VLM_CALLS:-20}   # per document: protects the free-tier quota
+      # Whisper model size for video transcripts (ADR 0024): tiny | base | small | medium.
+      # Downloaded once into the `models` volume (small is ~480 MB).
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     volumes:
       - models:/models      # same embedding-model cache as the API

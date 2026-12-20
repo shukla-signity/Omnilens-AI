@@ -22,7 +22,9 @@ export type DocumentInfo = {
   sha256: string
   status: 'queued' | 'processing' | 'ready' | 'failed'
   error: string | null
-  page_count: number | null // unknown until the worker has read the PDF
+  media_type: 'pdf' | 'video'
+  page_count: number | null // PDFs only; unknown until the worker has read the file
+  duration_s: number | null // videos only; known once transcribed
   chunk_count: number
 }
 
@@ -65,11 +67,28 @@ export type Source = {
   chunk_id: number
   document_id: number
   filename: string
-  page_number: number
+  page_number: number | null // null for video transcript chunks
   distance: number
   content: string
   kind: 'text' | 'table' | 'figure' | 'scan' | 'transcript'
   bbox: BBox | null // null when the parser could not tell where it was
+  start_s: number | null // transcript chunks: seconds into the video
+  end_s: number | null
+}
+
+/** A source that sits on a PDF page (everything except a video transcript chunk). */
+export type PdfSource = Source & { page_number: number }
+export const isPdfSource = (s: Source): s is PdfSource => s.page_number !== null
+
+/** 92.4 -> "01:32", 3725 -> "1:02:05": how a time is shown to a person. */
+export function formatTime(seconds: number): string {
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
 
 export type Timings = { retrieve: number; ttft: number | null; total: number }

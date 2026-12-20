@@ -5,7 +5,7 @@ ADRs 0020, 0021, 0025.
 
 import asyncio
 import hashlib
-import os
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
@@ -26,7 +26,9 @@ class DocumentOut(BaseModel):
     sha256: str
     status: str  # queued | processing | ready | failed
     error: str | None
-    page_count: int | None  # unknown until the worker has read the PDF
+    media_type: str  # pdf | video
+    page_count: int | None  # PDFs only; unknown until the worker has read the file
+    duration_s: float | None  # videos only; known once transcribed
     chunk_count: int
 
 
@@ -35,7 +37,8 @@ class UploadOut(DocumentOut):
 
 
 _SELECT = """
-    SELECT d.id, d.filename, d.sha256, d.status, d.error, d.page_count,
+    SELECT d.id, d.filename, d.sha256, d.status, d.error, d.media_type, d.page_count,
+           d.duration_s,
            (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
     FROM documents d
 """
@@ -48,14 +51,58 @@ def _safe_filename(name: str | None) -> str:
     return Path((name or "upload.pdf").replace("\\", "/")).name[:255] or "upload.pdf"
 
 
-def _store_original(directory: Path, sha256: str, data: bytes) -> None:
-    """Write atomically (temp file, then rename) so a crash never leaves a partial PDF."""
-    target = original_path(directory, sha256)
-    if target.exists():
-        return
-    tmp = directory / f".{sha256}.{os.getpid()}.tmp"
-    tmp.write_bytes(data)
-    tmp.replace(target)
+_READ_SIZE = 1024 * 1024  # read uploads 1 MB at a time instead of all at once
+
+
+def _sniff(head: bytes) -> str:
+    """PDF or video, from the file's first bytes. The client's Content-Type is never trusted."""
+    if b"%PDF-" in head[:1024]:  # the spec allows the marker anywhere in the first 1024 bytes
+        return "pdf"
+    # MP4/MOV (ISO base media): bytes 4-8 are the box type "ftyp". WebM/MKV use another
+    # container and are not accepted yet.
+    if head[4:8] == b"ftyp":
+        return "video"
+    raise HTTPException(415, "Only PDF and MP4 files are accepted")
+
+
+async def _receive(file: UploadFile, request: Request) -> tuple[str, str]:
+    """Save the upload under its content hash. Returns (sha256, media_type).
+
+    Streams: hash and write 1 MB at a time, so a 200 MB video never sits in memory. It goes
+    to a temp file first and is renamed into place at the end, so a crash or a rejected
+    upload never leaves a partial file under a real name.
+    """
+    directory: Path = request.app.state.uploads_dir
+    head = await file.read(_READ_SIZE)
+    media_type = _sniff(head)
+    limit: int = (
+        request.app.state.max_upload_bytes
+        if media_type == "pdf"
+        else request.app.state.max_video_upload_bytes
+    )
+    hasher = hashlib.sha256()
+    size = 0
+    tmp = directory / f".{uuid.uuid4().hex}.tmp"
+    try:
+        with tmp.open("wb") as out:
+            chunk = head
+            while chunk:
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"File is larger than {limit // (1024 * 1024)} MB")
+                hasher.update(chunk)
+                await asyncio.to_thread(out.write, chunk)
+                chunk = await file.read(_READ_SIZE)
+        sha256 = hasher.hexdigest()
+        target = original_path(directory, sha256, media_type)
+        if target.exists():
+            tmp.unlink()  # same bytes uploaded before: keep the one we have
+        else:
+            tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return sha256, media_type
 
 
 @router.post("", response_model=UploadOut, status_code=202)
@@ -66,36 +113,27 @@ async def upload_document(
 
     The worker does the slow part. Poll `GET /documents/{id}` until status is ready/failed.
     """
-    limit: int = request.app.state.max_upload_bytes
-    data = await file.read(limit + 1)
-    if len(data) > limit:
-        raise HTTPException(413, f"PDF is larger than {limit // (1024 * 1024)} MB")
-    # Don't trust the client's Content-Type: check the PDF magic bytes (the spec allows
-    # them anywhere in the first 1024 bytes).
-    if b"%PDF-" not in data[:1024]:
-        raise HTTPException(415, "Only PDF files are accepted")
-
-    sha256 = hashlib.sha256(data).hexdigest()
-    filename = _safe_filename(file.filename)
-
     # The file goes to disk BEFORE the database rows, so a job never points at a missing
     # file. A crash in between leaves an unreferenced file, which is harmless.
-    await asyncio.to_thread(_store_original, request.app.state.uploads_dir, sha256, data)
+    sha256, media_type = await _receive(file, request)
+    filename = _safe_filename(file.filename)
+    job_kind = "ingest_pdf" if media_type == "pdf" else "ingest_video"
 
     doc_id = (
         await conn.execute(
             text(
                 """
-                INSERT INTO documents (filename, sha256) VALUES (:filename, :sha256)
+                INSERT INTO documents (filename, sha256, media_type)
+                VALUES (:filename, :sha256, :media_type)
                 ON CONFLICT (sha256) DO NOTHING RETURNING id
                 """
             ),
-            {"filename": filename, "sha256": sha256},
+            {"filename": filename, "sha256": sha256, "media_type": media_type},
         )
     ).scalar_one_or_none()
     if doc_id is not None:
         # Same transaction as the document row: both exist or neither does.
-        await jobs.enqueue(conn, "ingest_pdf", {"document_id": doc_id})
+        await jobs.enqueue(conn, job_kind, {"document_id": doc_id})
         await conn.commit()
         row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
         return UploadOut(**row._mapping, already_uploaded=False)
@@ -109,7 +147,7 @@ async def upload_document(
             text("UPDATE documents SET status = 'queued', error = NULL WHERE id = :id"),
             {"id": row.id},
         )
-        await jobs.enqueue(conn, "ingest_pdf", {"document_id": row.id})
+        await jobs.enqueue(conn, job_kind, {"document_id": row.id})
         await conn.commit()
         row = (await conn.execute(_FIND_BY_ID, {"id": row.id})).one()
         return UploadOut(**row._mapping, already_uploaded=False)
@@ -142,17 +180,18 @@ async def get_document_file(document_id: int, request: Request, conn: Conn) -> F
     """
     row = (
         await conn.execute(
-            text("SELECT filename, sha256 FROM documents WHERE id = :id"), {"id": document_id}
+            text("SELECT filename, sha256, media_type FROM documents WHERE id = :id"),
+            {"id": document_id},
         )
     ).first()
     if row is None:
         raise HTTPException(404, "No such document")
-    path = original_path(request.app.state.uploads_dir, row.sha256)
+    path = original_path(request.app.state.uploads_dir, row.sha256, row.media_type)
     if not path.is_file():
         raise HTTPException(404, "The original file is missing from storage")
     return FileResponse(
         path,
-        media_type="application/pdf",
+        media_type="application/pdf" if row.media_type == "pdf" else "video/mp4",
         filename=row.filename,
         # inline = show it in the browser; attachment would force a download.
         content_disposition_type="inline",

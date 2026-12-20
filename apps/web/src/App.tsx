@@ -7,6 +7,9 @@ import {
   type DocumentInfo,
   type Source,
   type Timings,
+  formatTime,
+  isPdfSource,
+  type PdfSource,
 } from './api'
 
 // pdf.js is large (~0.6 MB of JS plus its worker). Loading it lazily keeps it out of the
@@ -57,7 +60,7 @@ function App() {
   const [scope, setScope] = useState<number | null>(null) // null = all documents
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
-  const [viewing, setViewing] = useState<Source | null>(null) // source shown in the PDF viewer
+  const [viewing, setViewing] = useState<PdfSource | null>(null) // source shown in the PDF viewer
   const abortRef = useRef<AbortController | null>(null)
 
   async function refreshDocs() {
@@ -107,6 +110,11 @@ function App() {
     }
   }
 
+  // Only sources on a PDF page can be shown in the viewer (video has its own player, step 7).
+  function openSource(s: Source) {
+    if (isPdfSource(s)) setViewing(s)
+  }
+
   async function onAsk(e: React.FormEvent) {
     e.preventDefault()
     const q = question.trim()
@@ -142,7 +150,7 @@ function App() {
         <label className="upload">
           <input
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,video/mp4,.mp4"
             disabled={uploading}
             onChange={(e) => {
               void onUpload(e.target.files?.[0])
@@ -169,7 +177,11 @@ function App() {
               {d.filename}{' '}
               {d.status === 'ready' ? (
                 <span className="muted">
-                  · {d.page_count} pages · {d.chunk_count} chunks
+                  ·{' '}
+                  {d.media_type === 'video'
+                    ? `video, ${formatTime(d.duration_s ?? 0)}`
+                    : `${d.page_count} pages`}{' '}
+                  · {d.chunk_count} chunks
                 </span>
               ) : d.status === 'failed' ? (
                 <span className="error">· failed: {d.error}</span>
@@ -216,7 +228,7 @@ function App() {
           <article className="answer">
             <h3>{answer.question}</h3>
             <p className="answer-text">
-              {renderAnswer(answer.text, answer.sources, setViewing)}
+              {renderAnswer(answer.text, answer.sources, openSource)}
               {answer.status === 'streaming' && <span className="cursor">▍</span>}
             </p>
             {answer.status === 'error' && (
@@ -244,19 +256,24 @@ function App() {
                     <li
                       key={s.chunk_id}
                       className={[
-                        answer.cited.includes(s.page_number) ? 'cited' : '',
+                        s.page_number !== null && answer.cited.includes(s.page_number) ? 'cited' : '',
                         viewing?.chunk_id === s.chunk_id ? 'viewing' : '',
                       ].join(' ')}
                     >
                       <strong>
-                        {s.filename}, page {s.page_number}
+                        {s.filename},{' '}
+                        {s.page_number !== null
+                          ? `page ${s.page_number}`
+                          : `at ${formatTime(s.start_s ?? 0)}`}
                       </strong>{' '}
                       <span className="muted">
                         {s.kind} · distance {s.distance}
                       </span>{' '}
-                      <button type="button" className="link" onClick={() => setViewing(s)}>
-                        {s.bbox ? 'Show region' : 'Show page'}
-                      </button>
+                      {s.page_number !== null && (
+                        <button type="button" className="link" onClick={() => openSource(s)}>
+                          {s.bbox ? 'Show region' : 'Show page'}
+                        </button>
+                      )}
                       <p>{s.content}</p>
                     </li>
                   ))}

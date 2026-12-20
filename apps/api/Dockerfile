@@ -29,12 +29,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
-# ---------- Stage 1b: worker dependencies (adds Docling + CPU PyTorch, ADR 0022) ----------
+# ---------- Stage 1b: worker dependencies (Docling + CPU PyTorch, ADR 0022; Whisper, ADR 0024) ----
+# `--group` installs an optional dependency group from pyproject.toml. The `whisper` group is
+# small (CTranslate2 + PyAV, which bundles FFmpeg's libraries), so it adds no apt packages.
 FROM builder-base AS builder-worker
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --group docling --no-install-project
+    uv sync --frozen --no-dev --group docling --group whisper --no-install-project
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --group docling --no-editable
+    uv sync --frozen --no-dev --group docling --group whisper --no-editable
 
 # ---------- Stage 2: runtime base (what the API and the worker share) ----------
 FROM python:3.12-slim AS runtime-base

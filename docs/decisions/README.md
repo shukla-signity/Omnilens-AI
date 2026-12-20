@@ -32,3 +32,4 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0023](0023-vlm-gemini-flash-vision.md) | Figure understanding: Gemini Flash vision | P2 | Accepted |
 | [0024](0024-speech-to-text-faster-whisper.md) | Speech-to-text: faster-whisper `small` (local) | P2 | Accepted |
 | [0025](0025-web-pdf-viewer-react-pdf.md) | Web PDF viewer: react-pdf | P2 | Accepted |
+| [0026](0026-web-styling-tailwind.md) | Web styling: Tailwind CSS v4 | P2 | Accepted |

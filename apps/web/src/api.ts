@@ -43,10 +43,29 @@ async function errorMessage(resp: Response): Promise<string> {
   return `${resp.status} ${resp.statusText}`
 }
 
+/** Text for any thrown value, for showing in the UI. */
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
 export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[]> {
   const resp = await fetch('/api/documents', { signal })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo[]
+}
+
+/** Run ingestion again on a stored file (e.g. a video processed before sentence times existed). */
+export async function reprocessDocument(id: number): Promise<DocumentInfo> {
+  const resp = await fetch(`/api/documents/${id}/reprocess`, { method: 'POST' })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as DocumentInfo
+}
+
+export type TranscriptLine = { start_s: number; end_s: number; text: string }
+
+/** Every sentence of a video, each with its own time, for the player's side panel. */
+export async function fetchTranscript(id: number, signal?: AbortSignal): Promise<TranscriptLine[]> {
+  const resp = await fetch(`/api/documents/${id}/transcript`, { signal })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as TranscriptLine[]
 }
 
 export async function uploadDocument(file: File): Promise<UploadResult> {
@@ -62,6 +81,9 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
 // Region on the page as fractions (0..1) of its width/height, origin top-left.
 export type BBox = { l: number; t: number; r: number; b: number }
 
+/** One spoken sentence of a video with its own time (seconds). */
+export type Segment = { s: number; e: number; t: string }
+
 export type Source = {
   n: number
   chunk_id: number
@@ -74,6 +96,7 @@ export type Source = {
   bbox: BBox | null // null when the parser could not tell where it was
   start_s: number | null // transcript chunks: seconds into the video
   end_s: number | null
+  segments: Segment[] | null // transcript chunks: each sentence with its own time
 }
 
 /** A source that sits on a PDF page (everything except a video transcript chunk). */
@@ -89,6 +112,13 @@ export function formatTime(seconds: number): string {
   const mm = String(m).padStart(2, '0')
   const ss = String(s).padStart(2, '0')
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/** The first retrieved video chunk whose span contains this second (1 s slack, like the API). */
+export function chunkAt(sources: Source[], seconds: number): Source | undefined {
+  return sources.find(
+    (s) => s.start_s !== null && s.end_s !== null && s.start_s - 1 <= seconds && seconds <= s.end_s,
+  )
 }
 
 export type Timings = { retrieve: number; ttft: number | null; total: number }

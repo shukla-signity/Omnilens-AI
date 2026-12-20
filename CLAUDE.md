@@ -71,7 +71,7 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 ## Conventions
 - **Git flow:** branch `phase-N/<slug>` from `develop`; PR into `develop`; `develop` reaches `main` by its own PR.
 - **API:** FastAPI (ADR 0001).
-- **Web:** Vite + React + TypeScript single-page app; all logic stays in the API (ADR 0002).
+- **Web:** Vite + React + TypeScript single-page app; all logic stays in the API (ADR 0002). Styling is Tailwind CSS v4 utility classes in the JSX (ADR 0026): no hand-written CSS beyond `@theme` tokens in `src/index.css`, no component or icon library.
 - **Python:** uv for Python version, venv, dependencies and `uv.lock` (ADR 0003).
 - **CI:** GitHub Actions (ADR 0004).
 - **Database:** Postgres 18 + pgvector via `pgvector/pgvector:0.8.7-pg18` (ADR 0005); host port 5434.

@@ -1,9 +1,11 @@
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  // tailwindcss(): scans our files for utility classes and emits only the CSS that is used (ADR 0026).
+  plugins: [react(), tailwindcss()],
   server: {
     // ADR 0009: the browser only talks to this dev server's origin.
     // Requests to /api/* are forwarded to the API with the /api prefix removed,

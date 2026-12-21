@@ -19,17 +19,19 @@ from omnilens_api.db import make_engine
 from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
 from omnilens_api.llm.base import LLMProvider
 from omnilens_api.llm.gemini import GeminiProvider
+from omnilens_api.rerank import FastEmbedReranker, Reranker
 from omnilens_api.routes import ask, documents, health, search
 
 
 def create_app(
     embedder: Embedder | None = None,
+    reranker: Reranker | None = None,
     llm: LLMProvider | None = None,
     uploads: Path | None = None,
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
     max_video_upload_bytes: int = MAX_VIDEO_UPLOAD_BYTES,
 ) -> FastAPI:
-    """Build the app. Tests pass a fake `embedder` and `llm` and a temp `uploads` directory."""
+    """Build the app. Tests pass fake `embedder`, `reranker`, `llm` and a temp `uploads` dir."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -39,6 +41,10 @@ def create_app(
         # so do it in a worker thread instead of blocking the event loop.
         app.state.embedder = embedder or await asyncio.to_thread(
             FastEmbedEmbedder.load, embedding_cache_dir()
+        )
+        # Same cache folder as the embedder (different file names), loaded the same way.
+        app.state.reranker = reranker or await asyncio.to_thread(
+            FastEmbedReranker.load, embedding_cache_dir()
         )
         # No key = no LLM: the app still starts (upload and search work) and /ask answers 503.
         key = gemini_api_key()

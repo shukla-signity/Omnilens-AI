@@ -2,14 +2,15 @@
 
 import asyncio
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
-from omnilens_api.retrieval import search
+from omnilens_api.rerank import Reranker, get_reranker
+from omnilens_api.retrieval import retrieve
 
 router = APIRouter(tags=["search"])
 
@@ -27,6 +28,7 @@ class HitOut(BaseModel):
     start_s: float | None  # transcript chunks: seconds into the video
     end_s: float | None
     segments: list[dict] | None  # transcript chunks: one {s, e, t} per sentence
+    rerank_score: float | None  # rerank mode only
 
 
 class SearchOut(BaseModel):
@@ -40,9 +42,13 @@ class SearchOut(BaseModel):
 async def search_chunks(
     conn: Conn,
     embedder: Annotated[Embedder, Depends(get_embedder)],
+    reranker: Annotated[Reranker, Depends(get_reranker)],
     q: Annotated[str, Query(min_length=1, max_length=1000, description="The question")],
     k: Annotated[int, Query(ge=1, le=20)] = 5,
     document_id: Annotated[int | None, Query(description="Restrict to one document")] = None,
+    mode: Annotated[
+        Literal["dense", "keyword", "hybrid", "rerank"], Query(description="How to find chunks")
+    ] = "dense",
 ) -> SearchOut:
     t = time.perf_counter()
     # Questions are embedded with the *query* method (bge adds an instruction prefix).
@@ -50,7 +56,9 @@ async def search_chunks(
     embed_ms = round((time.perf_counter() - t) * 1000, 1)
 
     t = time.perf_counter()
-    hits = await search(conn, vector, k=k, document_id=document_id)
+    hits = await retrieve(
+        conn, q, vector, k=k, document_id=document_id, mode=mode, reranker=reranker
+    )
     search_ms = round((time.perf_counter() - t) * 1000, 1)
 
     return SearchOut(

@@ -53,12 +53,13 @@ def uploads(tmp_path):
 @pytest.fixture
 def make_client(db, uploads):
     """Factory: build an app with the fake embedder and a temp uploads directory."""
-    from fakes import FakeEmbedder
+    from fakes import FakeEmbedder, FakeReranker
 
     stack = []
 
     def _make(**kwargs):
         kwargs.setdefault("embedder", FakeEmbedder())
+        kwargs.setdefault("reranker", FakeReranker())
         kwargs.setdefault("uploads", uploads)
         cm = TestClient(create_app(**kwargs))
         stack.append(cm)

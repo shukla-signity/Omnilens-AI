@@ -84,6 +84,16 @@ export type BBox = { l: number; t: number; r: number; b: number }
 /** One spoken sentence of a video with its own time (seconds). */
 export type Segment = { s: number; e: number; t: string }
 
+/** How /ask finds chunks (ADR 0027, 0028). `dense` is the default until retrieval is measured. */
+export type RetrievalMode = 'dense' | 'keyword' | 'hybrid' | 'rerank'
+
+export const RETRIEVAL_MODES: { id: RetrievalMode; label: string; hint: string }[] = [
+  { id: 'dense', label: 'Dense', hint: 'Meaning: nearest embedding vectors' },
+  { id: 'keyword', label: 'Keyword', hint: 'Words: Postgres full-text search' },
+  { id: 'hybrid', label: 'Hybrid', hint: 'Dense + keyword, merged with Reciprocal Rank Fusion' },
+  { id: 'rerank', label: 'Rerank', hint: 'Hybrid candidates re-scored by a cross-encoder' },
+]
+
 export type Source = {
   n: number
   chunk_id: number
@@ -97,6 +107,7 @@ export type Source = {
   start_s: number | null // transcript chunks: seconds into the video
   end_s: number | null
   segments: Segment[] | null // transcript chunks: each sentence with its own time
+  rerank_score: number | null // rerank mode only; higher = better answer
 }
 
 /** A source that sits on a PDF page (everything except a video transcript chunk). */
@@ -171,12 +182,13 @@ export class SseParser {
 export async function* ask(
   question: string,
   documentId: number | null,
+  mode: RetrievalMode,
   signal?: AbortSignal,
 ): AsyncGenerator<AskEvent> {
   const resp = await fetch('/api/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, document_id: documentId }),
+    body: JSON.stringify({ question, document_id: documentId, mode }),
     signal,
   })
   if (!resp.ok) throw new Error(await errorMessage(resp))

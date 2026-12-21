@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatTime, type DocumentInfo, type Source } from '../api'
+import {
+  RETRIEVAL_MODES,
+  formatTime,
+  type DocumentInfo,
+  type RetrievalMode,
+  type Source,
+} from '../api'
 import type { Answer } from '../hooks/useAsk'
 import { AnswerText } from './Citation'
 import { CloseIcon, SendIcon, SparkIcon } from './Icons'
@@ -17,6 +23,8 @@ type Props = {
   scopeDoc: DocumentInfo | null // null = all documents
   hasReadyDocs: boolean
   activeChunkId: number | null // the source open in the side panel
+  mode: RetrievalMode
+  onModeChange: (mode: RetrievalMode) => void
   onAsk: (question: string) => void
   onClearScope: () => void
   onOpenPage: (s: Source) => void
@@ -30,6 +38,8 @@ export function Chat({
   scopeDoc,
   hasReadyDocs,
   activeChunkId,
+  mode,
+  onModeChange,
   onAsk,
   onClearScope,
   onOpenPage,
@@ -141,6 +151,12 @@ export function Chat({
                 <section aria-label="Sources">
                   <h3 className="mb-2 text-sm font-semibold text-zinc-500 dark:text-zinc-400">
                     Sources ({answer.sources.length})
+                    <span
+                      className="ml-2 rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      title="How these sources were found"
+                    >
+                      {answer.mode}
+                    </span>
                   </h3>
                   <ol className="space-y-3">
                     {answer.sources.map((s) => (
@@ -185,6 +201,30 @@ export function Chat({
             ) : (
               <span className="font-medium">all documents</span>
             )}
+            <div
+              role="radiogroup"
+              aria-label="Retrieval mode"
+              className="ml-auto inline-flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800"
+            >
+              {RETRIEVAL_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m.id}
+                  title={m.hint}
+                  disabled={streaming}
+                  onClick={() => onModeChange(m.id)}
+                  className={`cursor-pointer rounded-md px-2 py-1 font-medium transition-colors disabled:cursor-not-allowed ${
+                    mode === m.id
+                      ? 'bg-white text-accent shadow-sm dark:bg-zinc-700 dark:text-indigo-300'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex items-end gap-2 rounded-2xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-400">
             <textarea

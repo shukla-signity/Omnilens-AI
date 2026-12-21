@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ask, errorText, type AskEvent, type Source, type Timings } from '../api'
+import {
+  ask,
+  errorText,
+  type AskEvent,
+  type RetrievalMode,
+  type Source,
+  type Timings,
+} from '../api'
 
 export type Answer = {
   question: string
+  mode: RetrievalMode // how the sources were found
   text: string
   sources: Source[]
   status: 'streaming' | 'done' | 'error'
@@ -43,12 +51,13 @@ export function useAsk() {
   // Leaving the page must not leave a stream running.
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  const submit = useCallback(async (question: string, scope: number | null) => {
+  const submit = useCallback(async (question: string, scope: number | null, mode: RetrievalMode) => {
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     setAnswer({
       question,
+      mode,
       text: '',
       sources: [],
       status: 'streaming',
@@ -58,7 +67,7 @@ export function useAsk() {
       invalidTimes: [],
     })
     try {
-      for await (const ev of ask(question, scope, controller.signal)) {
+      for await (const ev of ask(question, scope, mode, controller.signal)) {
         setAnswer((a) => (a ? apply(a, ev) : a))
       }
       // The stream can end without done/error if the connection drops.

@@ -1,7 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { formatTime, type DocumentInfo } from '../api'
 import type { Notice } from '../hooks/useDocuments'
-import { AudioIcon, CloseIcon, FileIcon, RefreshIcon, UploadIcon, VideoIcon } from './Icons'
+import {
+  AudioIcon,
+  CloseIcon,
+  FileIcon,
+  RefreshIcon,
+  TrashIcon,
+  UploadIcon,
+  VideoIcon,
+} from './Icons'
 
 type Props = {
   docs: DocumentInfo[]
@@ -12,6 +20,7 @@ type Props = {
   onScope: (id: number | null) => void
   onUpload: (file: File) => void
   onReprocess: (id: number) => void
+  onDelete: (id: number) => void
   onDismissNotice: () => void
   chatList: ReactNode // the chat list, rendered under the logo
   inChat: boolean // a chat is open: picking a document starts a new chat with it
@@ -43,6 +52,7 @@ export function Sidebar({
   onScope,
   onUpload,
   onReprocess,
+  onDelete,
   onDismissNotice,
   chatList,
   inChat,
@@ -196,16 +206,34 @@ export function Sidebar({
                   )}
                 </span>
               </button>
-              {(d.status === 'ready' || d.status === 'failed') && (
-                <button
-                  type="button"
-                  title="Process this file again"
-                  aria-label={`Reprocess ${d.filename}`}
-                  onClick={() => onReprocess(d.id)}
-                  className="absolute top-2 right-2 cursor-pointer rounded-md p-1 text-zinc-400 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                >
-                  <RefreshIcon className="size-4" />
-                </button>
+              {d.status !== 'processing' && (
+                <div className="absolute top-2 right-2 flex gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                  {(d.status === 'ready' || d.status === 'failed') && (
+                    <button
+                      type="button"
+                      title="Process this file again"
+                      aria-label={`Reprocess ${d.filename}`}
+                      onClick={() => onReprocess(d.id)}
+                      className="cursor-pointer rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    >
+                      <RefreshIcon className="size-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="Delete this file"
+                    aria-label={`Delete ${d.filename}`}
+                    onClick={() => {
+                      const ok = window.confirm(
+                        `Delete "${d.filename}"?\n\nIt is removed from every chat that uses it. Old answers keep their text, but their citations can no longer open it. This cannot be undone.`,
+                      )
+                      if (ok) onDelete(d.id)
+                    }}
+                    className="cursor-pointer rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:hover:bg-zinc-800"
+                  >
+                    <TrashIcon className="size-4" />
+                  </button>
+                </div>
               )}
             </li>
           )

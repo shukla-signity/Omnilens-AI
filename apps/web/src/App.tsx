@@ -31,7 +31,8 @@ type Viewing =
   | { kind: 'video'; source: Source; at: number; nonce: number }
 
 function App() {
-  const { docs, loadError, uploading, notice, dismissNotice, upload, reprocess } = useDocuments()
+  const { docs, loadError, uploading, notice, dismissNotice, upload, reprocess, remove } =
+    useDocuments()
   const route = useRoute()
   const chatId = route.name === 'chat' ? route.id : null
   const thread = useThread(chatId)
@@ -134,6 +135,17 @@ function App() {
     }
   }
 
+  // Deleting a document also unlinks it from every chat (the API cascades). Mirror that here
+  // so the open chat's chips and the side panel don't point at something that is gone.
+  async function onDeleteDoc(id: number) {
+    if (!(await remove(id))) return
+    thread.setChat((c) =>
+      c ? { ...c, document_ids: c.document_ids.filter((d) => d !== id) } : c,
+    )
+    setViewing((v) => (v?.source.document_id === id ? null : v))
+    if (scope === id) setScope(null)
+  }
+
   function goHome(selected: number | null = null) {
     setScope(selected)
     navigate('/')
@@ -182,6 +194,7 @@ function App() {
           }
           onUpload={(file) => void onUpload(file)}
           onReprocess={(id) => void reprocess(id)}
+          onDelete={(id) => void onDeleteDoc(id)}
           onDismissNotice={dismissNotice}
         />
       </aside>

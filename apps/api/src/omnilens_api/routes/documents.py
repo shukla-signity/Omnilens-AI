@@ -217,6 +217,43 @@ async def get_document(document_id: int, conn: Conn) -> DocumentOut:
     return DocumentOut(**row._mapping)
 
 
+@router.delete("/{document_id}", status_code=204)
+async def delete_document(document_id: int, request: Request, conn: Conn) -> Response:
+    """Delete a document everywhere: its chunks, parents and chat links (all ON DELETE
+    CASCADE), its queued jobs, and the original file.
+
+    Chats that used it keep their messages; their source snapshots still show the cited
+    text, but the page or player can no longer open. Refused (409) while the worker is
+    processing it, since the worker is writing its chunks at that moment.
+    """
+    # FOR UPDATE locks the row until we commit, so the worker can't start on it meanwhile.
+    row = (
+        await conn.execute(
+            text("SELECT status, sha256, media_type FROM documents WHERE id = :id FOR UPDATE"),
+            {"id": document_id},
+        )
+    ).first()
+    if row is None:
+        await conn.rollback()
+        raise HTTPException(404, "No such document")
+    if row.status == "processing":
+        await conn.rollback()
+        raise HTTPException(409, "This document is being processed; delete it when it is done")
+    # Jobs point at documents through JSON, not a foreign key, so nothing cascades to them.
+    await conn.execute(
+        text(
+            "DELETE FROM jobs WHERE status = 'queued' AND (payload->>'document_id')::bigint = :id"
+        ),
+        {"id": document_id},
+    )
+    await conn.execute(text("DELETE FROM documents WHERE id = :id"), {"id": document_id})
+    await conn.commit()
+    # The file goes AFTER the commit: if the commit failed, the document must keep its file.
+    # (A crash in between leaves an orphan file, which is harmless, the same as on upload.)
+    original_path(request.app.state.uploads_dir, row.sha256, row.media_type).unlink(missing_ok=True)
+    return Response(status_code=204)
+
+
 @router.post("/{document_id}/reprocess", response_model=DocumentOut, status_code=202)
 async def reprocess_document(document_id: int, conn: Conn) -> DocumentOut:
     """Run ingestion again on a stored file (replaces its chunks; the worker does the work).

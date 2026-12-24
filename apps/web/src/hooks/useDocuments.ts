@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  deleteDocument,
   errorText,
   listDocuments,
   reprocessDocument,
@@ -82,5 +83,33 @@ export function useDocuments() {
     [refresh],
   )
 
-  return { docs, loadError, uploading, notice, dismissNotice: () => setNotice(null), upload, reprocess }
+  /** Delete a document. Returns true when it is gone. */
+  const remove = useCallback(
+    async (id: number): Promise<boolean> => {
+      setNotice(null)
+      const name = docs.find((d) => d.id === id)?.filename ?? 'The document'
+      try {
+        await deleteDocument(id)
+        setDocs((all) => all.filter((d) => d.id !== id))
+        setNotice({ tone: 'ok', text: `${name} was deleted.` })
+        return true
+      } catch (err) {
+        setNotice({ tone: 'error', text: `Could not delete: ${errorText(err)}` })
+        await refresh()
+        return false
+      }
+    },
+    [docs, refresh],
+  )
+
+  return {
+    docs,
+    loadError,
+    uploading,
+    notice,
+    dismissNotice: () => setNotice(null),
+    upload,
+    reprocess,
+    remove,
+  }
 }

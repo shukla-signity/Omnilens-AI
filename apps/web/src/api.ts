@@ -60,6 +60,12 @@ export async function reprocessDocument(id: number): Promise<DocumentInfo> {
   return (await resp.json()) as DocumentInfo
 }
 
+/** Delete a document everywhere (chunks, chat links, file). 409 while it is being processed. */
+export async function deleteDocument(id: number): Promise<void> {
+  const resp = await fetch(`/api/documents/${id}`, { method: 'DELETE' })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+}
+
 export type TranscriptLine = { start_s: number; end_s: number; text: string }
 
 /** Every sentence of a video, each with its own time, for the player's side panel. */

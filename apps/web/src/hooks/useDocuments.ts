@@ -5,6 +5,7 @@ import {
   reprocessDocument,
   uploadDocument,
   type DocumentInfo,
+  type UploadResult,
 } from '../api'
 
 export type Notice = { tone: 'ok' | 'error'; text: string }
@@ -43,12 +44,13 @@ export function useDocuments() {
     return () => clearInterval(timer)
   }, [pending, refresh])
 
+  /** Upload a file, optionally straight into a chat. Returns the document, or null on failure. */
   const upload = useCallback(
-    async (file: File) => {
+    async (file: File, conversationId?: number): Promise<UploadResult | null> => {
       setUploading(true)
       setNotice(null)
       try {
-        const r = await uploadDocument(file)
+        const r = await uploadDocument(file, conversationId)
         setNotice({
           tone: 'ok',
           text: r.already_uploaded
@@ -56,8 +58,10 @@ export function useDocuments() {
             : `${r.filename} uploaded. Processing in the background…`,
         })
         await refresh()
+        return r
       } catch (err) {
         setNotice({ tone: 'error', text: `Upload failed: ${errorText(err)}` })
+        return null
       } finally {
         setUploading(false)
       }

@@ -7,12 +7,14 @@ import asyncio
 import hashlib
 import uuid
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from omnilens_api import conversations as chats
 from omnilens_api import jobs
 from omnilens_api.db import Conn
 from omnilens_api.ingest.pipeline import original_path
@@ -26,7 +28,8 @@ class DocumentOut(BaseModel):
     sha256: str
     status: str  # queued | processing | ready | failed
     error: str | None
-    media_type: str  # pdf | video
+    media_type: str  # pdf | video | audio
+    mime_type: str | None  # what the upload check recognised; None for files from before P3.5
     page_count: int | None  # PDFs only; unknown until the worker has read the file
     duration_s: float | None  # videos only; known once transcribed
     chunk_count: int
@@ -43,7 +46,8 @@ class UploadOut(DocumentOut):
 
 
 _SELECT = """
-    SELECT d.id, d.filename, d.sha256, d.status, d.error, d.media_type, d.page_count,
+    SELECT d.id, d.filename, d.sha256, d.status, d.error, d.media_type, d.mime_type,
+           d.page_count,
            d.duration_s,
            (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
     FROM documents d
@@ -60,19 +64,37 @@ def _safe_filename(name: str | None) -> str:
 _READ_SIZE = 1024 * 1024  # read uploads 1 MB at a time instead of all at once
 
 
-def _sniff(head: bytes) -> str:
-    """PDF or video, from the file's first bytes. The client's Content-Type is never trusted."""
+# Audio brands inside an ISO-base-media `ftyp` box: an .m4a/.m4b has no video track.
+_AUDIO_BRANDS = {b"M4A ", b"M4B ", b"M4P "}
+
+
+def _sniff(head: bytes) -> tuple[str, str]:
+    """(media_type, MIME type) from the file's first bytes ("magic numbers").
+
+    The client's Content-Type and file name are never trusted: both are whatever the
+    browser or an attacker says. The bytes are what the decoder will actually read.
+    """
     if b"%PDF-" in head[:1024]:  # the spec allows the marker anywhere in the first 1024 bytes
-        return "pdf"
-    # MP4/MOV (ISO base media): bytes 4-8 are the box type "ftyp". WebM/MKV use another
-    # container and are not accepted yet.
+        return "pdf", "application/pdf"
+    # ISO base media (MP4, MOV, M4A): bytes 4-8 are the box type "ftyp", 8-12 the brand.
     if head[4:8] == b"ftyp":
-        return "video"
-    raise HTTPException(415, "Only PDF and MP4 files are accepted")
+        if head[8:12] in _AUDIO_BRANDS:
+            return "audio", "audio/mp4"
+        return "video", "video/mp4"
+    # WAV: a RIFF container whose form type is WAVE.
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio", "audio/wav"
+    # MP3: an ID3 tag, or straight away an MPEG audio frame (11 sync bits set: 0xFFE).
+    if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0):
+        return "audio", "audio/mpeg"
+    # WebM / Matroska: the EBML magic number. What browser screen recorders produce.
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "video", "video/webm"
+    raise HTTPException(415, "Accepted files: PDF, MP4/MOV/WebM video, MP3/WAV/M4A audio")
 
 
-async def _receive(file: UploadFile, request: Request) -> tuple[str, str]:
-    """Save the upload under its content hash. Returns (sha256, media_type).
+async def _receive(file: UploadFile, request: Request) -> tuple[str, str, str]:
+    """Save the upload under its content hash. Returns (sha256, media_type, mime_type).
 
     Streams: hash and write 1 MB at a time, so a 200 MB video never sits in memory. It goes
     to a temp file first and is renamed into place at the end, so a crash or a rejected
@@ -80,7 +102,7 @@ async def _receive(file: UploadFile, request: Request) -> tuple[str, str]:
     """
     directory: Path = request.app.state.uploads_dir
     head = await file.read(_READ_SIZE)
-    media_type = _sniff(head)
+    media_type, mime_type = _sniff(head)
     limit: int = (
         request.app.state.max_upload_bytes
         if media_type == "pdf"
@@ -108,38 +130,54 @@ async def _receive(file: UploadFile, request: Request) -> tuple[str, str]:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return sha256, media_type
+    return sha256, media_type, mime_type
 
 
 @router.post("", response_model=UploadOut, status_code=202)
 async def upload_document(
-    file: UploadFile, request: Request, response: Response, conn: Conn
+    file: UploadFile,
+    request: Request,
+    response: Response,
+    conn: Conn,
+    conversation_id: Annotated[int | None, Form()] = None,
 ) -> UploadOut:
     """Save the file and a job, then answer at once (202 Accepted = "queued, not done").
 
     The worker does the slow part. Poll `GET /documents/{id}` until status is ready/failed.
+    With `conversation_id` (P3.5) the document joins that chat right away: until the worker
+    is done it simply has no chunks, so the chat's questions don't find it yet.
     """
+    if conversation_id is not None and not await chats.exists(conn, conversation_id):
+        raise HTTPException(404, "No such conversation")
     # The file goes to disk BEFORE the database rows, so a job never points at a missing
     # file. A crash in between leaves an unreferenced file, which is harmless.
-    sha256, media_type = await _receive(file, request)
+    sha256, media_type, mime_type = await _receive(file, request)
     filename = _safe_filename(file.filename)
+    # Audio and video share one pipeline: transcribe, window, embed.
     job_kind = "ingest_pdf" if media_type == "pdf" else "ingest_video"
 
     doc_id = (
         await conn.execute(
             text(
                 """
-                INSERT INTO documents (filename, sha256, media_type)
-                VALUES (:filename, :sha256, :media_type)
+                INSERT INTO documents (filename, sha256, media_type, mime_type)
+                VALUES (:filename, :sha256, :media_type, :mime_type)
                 ON CONFLICT (sha256) DO NOTHING RETURNING id
                 """
             ),
-            {"filename": filename, "sha256": sha256, "media_type": media_type},
+            {
+                "filename": filename,
+                "sha256": sha256,
+                "media_type": media_type,
+                "mime_type": mime_type,
+            },
         )
     ).scalar_one_or_none()
     if doc_id is not None:
         # Same transaction as the document row: both exist or neither does.
         await jobs.enqueue(conn, job_kind, {"document_id": doc_id})
+        if conversation_id is not None:
+            await chats.attach(conn, conversation_id, [doc_id])
         await conn.commit()
         row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
         return UploadOut(**row._mapping, already_uploaded=False)
@@ -147,6 +185,10 @@ async def upload_document(
     # Same bytes uploaded before: reuse that document instead of doing the work again.
     await conn.rollback()
     row = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256})).one()
+    if conversation_id is not None:
+        # The same file uploaded into another chat: link the document we already have.
+        await chats.attach(conn, conversation_id, [row.id])
+        await conn.commit()
     if row.status == "failed":
         # Re-uploading a failed document is the user's "try again".
         await conn.execute(
@@ -230,8 +272,8 @@ async def get_transcript(document_id: int, conn: Conn) -> list[TranscriptLine]:
     ).first()
     if doc is None:
         raise HTTPException(404, "No such document")
-    if doc.media_type != "video":
-        raise HTTPException(404, "Only videos have a transcript")
+    if doc.media_type not in ("video", "audio"):
+        raise HTTPException(404, "Only videos and audio have a transcript")
     rows = await conn.execute(
         text(
             "SELECT start_s, end_s, content, segments FROM chunks"
@@ -261,7 +303,7 @@ async def get_document_file(document_id: int, request: Request, conn: Conn) -> F
     """
     row = (
         await conn.execute(
-            text("SELECT filename, sha256, media_type FROM documents WHERE id = :id"),
+            text("SELECT filename, sha256, media_type, mime_type FROM documents WHERE id = :id"),
             {"id": document_id},
         )
     ).first()
@@ -272,7 +314,8 @@ async def get_document_file(document_id: int, request: Request, conn: Conn) -> F
         raise HTTPException(404, "The original file is missing from storage")
     return FileResponse(
         path,
-        media_type="application/pdf" if row.media_type == "pdf" else "video/mp4",
+        # Files stored before P3.5 have no mime_type: they can only be PDF or MP4.
+        media_type=row.mime_type or ("application/pdf" if row.media_type == "pdf" else "video/mp4"),
         filename=row.filename,
         # inline = show it in the browser; attachment would force a download.
         content_disposition_type="inline",

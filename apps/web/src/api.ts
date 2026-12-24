@@ -22,7 +22,8 @@ export type DocumentInfo = {
   sha256: string
   status: 'queued' | 'processing' | 'ready' | 'failed'
   error: string | null
-  media_type: 'pdf' | 'video'
+  media_type: 'pdf' | 'video' | 'audio' // audio and video share the transcript pipeline
+  mime_type: string | null // what the upload check recognised; null for files from before P3.5
   page_count: number | null // PDFs only; unknown until the worker has read the file
   duration_s: number | null // videos only; known once transcribed
   chunk_count: number
@@ -68,9 +69,11 @@ export async function fetchTranscript(id: number, signal?: AbortSignal): Promise
   return (await resp.json()) as TranscriptLine[]
 }
 
-export async function uploadDocument(file: File): Promise<UploadResult> {
+/** Upload a file; with `conversationId` it joins that chat at once (P3.5). */
+export async function uploadDocument(file: File, conversationId?: number): Promise<UploadResult> {
   const form = new FormData()
   form.append('file', file) // the browser sets the multipart boundary header itself
+  if (conversationId !== undefined) form.append('conversation_id', String(conversationId))
   const resp = await fetch('/api/documents', { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as UploadResult
@@ -268,3 +271,17 @@ export async function deleteConversation(id: number): Promise<void> {
   const resp = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
   if (!resp.ok && resp.status !== 404) throw new Error(await errorMessage(resp))
 }
+
+/** Give a chat more documents to search. */
+export const attachDocuments = (conversationId: number, documentIds: number[]) =>
+  fetch(`/api/conversations/${conversationId}/documents`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ document_ids: documentIds }),
+  }).then((r) => json<Conversation>(r))
+
+/** Stop a chat from searching a document. The document itself is kept. */
+export const detachDocument = (conversationId: number, documentId: number) =>
+  fetch(`/api/conversations/${conversationId}/documents/${documentId}`, {
+    method: 'DELETE',
+  }).then((r) => json<Conversation>(r))

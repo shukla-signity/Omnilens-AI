@@ -1,7 +1,10 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import {
+  attachDocuments,
   chunkAt,
   createConversation,
+  detachDocument,
+  type Conversation,
   errorText,
   isPdfSource,
   type PdfSource,
@@ -106,6 +109,31 @@ function App() {
     }
   }
 
+  // Inside a chat: change its document set. The API answers with the updated chat.
+  function applyChat(updated: Conversation) {
+    thread.setChat((c) => (c && c.id === updated.id ? { ...c, ...updated } : c))
+  }
+
+  async function changeDocs(change: () => Promise<Conversation>) {
+    try {
+      applyChat(await change())
+    } catch (err) {
+      setStartError(errorText(err))
+    }
+  }
+
+  // Upload: inside a chat the file joins it at once; otherwise it is just added to the library.
+  async function onUpload(file: File) {
+    const doc = await upload(file, chatId ?? undefined)
+    if (doc && chatId !== null) {
+      thread.setChat((c) =>
+        c && c.id === chatId && !c.document_ids.includes(doc.id)
+          ? { ...c, document_ids: [...c.document_ids, doc.id] }
+          : c,
+      )
+    }
+  }
+
   function goHome(selected: number | null = null) {
     setScope(selected)
     navigate('/')
@@ -152,7 +180,7 @@ function App() {
               }}
             />
           }
-          onUpload={(file) => void upload(file)}
+          onUpload={(file) => void onUpload(file)}
           onReprocess={(id) => void reprocess(id)}
           onDismissNotice={dismissNotice}
         />
@@ -181,6 +209,11 @@ function App() {
             loadError={thread.loadError ?? startError}
             scopeDocs={scopeDocs}
             inChat={chatId !== null}
+            allDocs={docs}
+            uploading={uploading}
+            onAttach={(id) => chatId !== null && void changeDocs(() => attachDocuments(chatId, [id]))}
+            onDetach={(id) => chatId !== null && void changeDocs(() => detachDocument(chatId, id))}
+            onUpload={(file) => void onUpload(file)}
             hasReadyDocs={docs.some((d) => d.status === 'ready')}
             activeChunkId={viewing?.source.chunk_id ?? null}
             mode={mode}
@@ -212,6 +245,7 @@ function App() {
               source={viewing.source}
               at={viewing.at}
               nonce={viewing.nonce}
+              audio={docs.find((d) => d.id === viewing.source.document_id)?.media_type === 'audio'}
               onClose={() => setViewing(null)}
             />
           )}

@@ -31,7 +31,9 @@ class PermanentIngestError(Exception):
     """This input will fail the same way every time, so the job must not be retried."""
 
 
-_EXTENSIONS = {"pdf": "pdf", "video": "mp4"}
+# The extension is for humans browsing the volume; decoders read the content, not the name.
+# (A WebM video is stored as .mp4 too: that keeps the paths of older uploads unchanged.)
+_EXTENSIONS = {"pdf": "pdf", "video": "mp4", "audio": "audio"}
 
 
 def original_path(uploads: Path, sha256: str, media_type: str = "pdf") -> Path:
@@ -210,13 +212,15 @@ async def ingest_video(
     thread; the job lease (worker.LEASE_TIMEOUT_S) must be longer than the longest video.
     """
     doc = (
-        await conn.execute(text("SELECT sha256 FROM documents WHERE id = :id"), {"id": document_id})
+        await conn.execute(
+            text("SELECT sha256, media_type FROM documents WHERE id = :id"), {"id": document_id}
+        )
     ).first()
     if doc is None:
         raise PermanentIngestError(f"document {document_id} no longer exists")
     await set_status(conn, document_id, "processing")
 
-    path = original_path(uploads, doc.sha256, "video")
+    path = original_path(uploads, doc.sha256, doc.media_type)  # video or audio
     if not path.is_file():
         raise PermanentIngestError("original file is missing from the uploads volume")
 

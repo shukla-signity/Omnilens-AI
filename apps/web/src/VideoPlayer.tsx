@@ -19,10 +19,12 @@ type Props = {
   at: number // seconds to start from
   nonce: number // changes on every click, so clicking the SAME time again seeks again
   onClose: () => void
+  audio?: boolean // an audio-only file: a slim player, no black video box
 }
 
-export function VideoPlayer({ source, at, nonce, onClose }: Props) {
-  const video = useRef<HTMLVideoElement>(null)
+export function VideoPlayer({ source, at, nonce, onClose, audio = false }: Props) {
+  // <audio> and <video> share HTMLMediaElement: currentTime, play() and timeupdate work the same.
+  const video = useRef<HTMLMediaElement>(null)
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [lines, setLines] = useState<TranscriptLine[] | null>(null)
   const [lineError, setLineError] = useState<string | null>(null)
@@ -91,17 +93,34 @@ export function VideoPlayer({ source, at, nonce, onClose }: Props) {
         </button>
       </header>
 
-      <div className="bg-black">
-        <video
-          ref={video}
-          className="aspect-video max-h-[45vh] w-full"
-          controls
-          // `metadata`: fetch only the header up front; the rest streams as it plays.
-          preload="metadata"
-          src={`/api/documents/${source.document_id}/file`}
-          onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
-        />
-      </div>
+      {audio ? (
+        <div className="border-b border-zinc-200 p-3 dark:border-zinc-800">
+          <audio
+            ref={(el) => {
+              video.current = el
+            }}
+            className="w-full"
+            controls
+            preload="metadata"
+            src={`/api/documents/${source.document_id}/file`}
+            onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+          />
+        </div>
+      ) : (
+        <div className="bg-black">
+          <video
+            ref={(el) => {
+              video.current = el
+            }}
+            className="aspect-video max-h-[45vh] w-full"
+            controls
+            // `metadata`: fetch only the header up front; the rest streams as it plays.
+            preload="metadata"
+            src={`/api/documents/${source.document_id}/file`}
+            onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+          />
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Transcript">
         <h3 className="px-2 pt-1 pb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400">

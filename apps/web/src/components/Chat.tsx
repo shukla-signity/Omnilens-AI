@@ -8,7 +8,8 @@ import {
 } from '../api'
 import type { Answer } from '../hooks/useThread'
 import { AnswerText } from './Citation'
-import { CloseIcon, SendIcon, SparkIcon } from './Icons'
+import { SendIcon, SparkIcon } from './Icons'
+import { ScopeBar } from './ScopeBar'
 import { SourceCard } from './SourceCard'
 
 const EXAMPLES = [
@@ -26,6 +27,11 @@ type Props = {
   // new chat will get. null = every ready document.
   scopeDocs: DocumentInfo[] | null
   inChat: boolean
+  allDocs: DocumentInfo[] // for the "Add" menu inside a chat
+  uploading: boolean
+  onAttach: (id: number) => void
+  onDetach: (id: number) => void
+  onUpload: (file: File) => void // into the open chat
   hasReadyDocs: boolean
   activeChunkId: number | null // the source open in the side panel
   mode: RetrievalMode
@@ -45,6 +51,11 @@ export function Chat({
   loadError,
   scopeDocs,
   inChat,
+  allDocs,
+  uploading,
+  onAttach,
+  onDetach,
+  onUpload,
   hasReadyDocs,
   activeChunkId,
   mode,
@@ -104,7 +115,7 @@ export function Chat({
               <p className="max-w-md text-sm text-zinc-500 dark:text-zinc-400">
                 {hasReadyDocs
                   ? 'Each chat remembers its conversation and searches only its own documents. Answers cite the exact page, table region or video second.'
-                  : 'Upload a PDF or an MP4 on the left to get started.'}
+                  : 'Upload a PDF, a video or an audio file on the left to get started.'}
               </p>
               <div className="flex flex-wrap justify-center gap-2 pt-2">
                 {EXAMPLES.map((ex) => (
@@ -148,40 +159,21 @@ export function Chat({
         className="border-t border-zinc-200 bg-white/80 px-4 py-3 backdrop-blur sm:px-6 dark:border-zinc-800 dark:bg-zinc-950/80"
       >
         <div className="mx-auto max-w-3xl">
-          <div className="mb-2 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-            <span>Searching in</span>
-            {scopeDocs === null ? (
-              <span className="font-medium">all documents</span>
-            ) : scopeDocs.length === 0 ? (
-              <span className="font-medium text-amber-600 dark:text-amber-400">no documents</span>
-            ) : (
-              <span className="flex min-w-0 flex-wrap gap-1">
-                {scopeDocs.map((d) => (
-                  <span
-                    key={d.id}
-                    className="inline-flex max-w-48 items-center gap-1 rounded-full bg-accent-soft py-0.5 pr-1 pl-2.5 font-medium text-accent dark:bg-indigo-500/20 dark:text-indigo-300"
-                  >
-                    <span className="truncate" title={d.filename}>
-                      {d.filename}
-                    </span>
-                    {!inChat && (
-                      <button
-                        type="button"
-                        aria-label="Search all documents"
-                        onClick={onClearScope}
-                        className="cursor-pointer rounded-full p-0.5 hover:bg-accent/15"
-                      >
-                        <CloseIcon className="size-3" />
-                      </button>
-                    )}
-                  </span>
-                ))}
-              </span>
-            )}
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <ScopeBar
+              scopeDocs={scopeDocs}
+              inChat={inChat}
+              allDocs={allDocs}
+              uploading={uploading}
+              onClearScope={onClearScope}
+              onAttach={onAttach}
+              onDetach={onDetach}
+              onUpload={onUpload}
+            />
             <div
               role="radiogroup"
               aria-label="Retrieval mode"
-              className="ml-auto inline-flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800"
+              className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800"
             >
               {RETRIEVAL_MODES.map((m) => (
                 <button

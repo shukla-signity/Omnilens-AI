@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { formatTime, type DocumentInfo } from '../api'
 import type { Notice } from '../hooks/useDocuments'
-import { CloseIcon, FileIcon, RefreshIcon, UploadIcon, VideoIcon } from './Icons'
+import { AudioIcon, CloseIcon, FileIcon, RefreshIcon, UploadIcon, VideoIcon } from './Icons'
 
 type Props = {
   docs: DocumentInfo[]
@@ -30,7 +30,9 @@ const STATUS = {
   failed: { label: 'Failed', badge: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300' },
 } as const
 
-const ACCEPT = 'application/pdf,.pdf,video/mp4,.mp4'
+// What the file picker offers. The API decides from the bytes anyway (it ignores names).
+export const ACCEPT =
+  'application/pdf,.pdf,video/mp4,.mp4,.mov,video/webm,.webm,audio/mpeg,.mp3,audio/wav,.wav,audio/mp4,.m4a'
 
 export function Sidebar({
   docs,
@@ -82,7 +84,9 @@ export function Sidebar({
           <UploadIcon className="size-6 text-zinc-400" />
           <span className="font-medium">{uploading ? 'Uploading…' : 'Upload a file'}</span>
           <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            Drop a PDF or MP4 here, or click to browse
+            {inChat
+              ? 'Drop a PDF, video or audio file to add it to this chat'
+              : 'Drop a PDF, video (MP4, WebM) or audio (MP3, WAV, M4A) file'}
           </span>
           <input
             type="file"
@@ -153,11 +157,12 @@ export function Sidebar({
         {docs.map((d) => {
           const status = STATUS[d.status]
           const selected = !inChat && scope === d.id
-          const Icon = d.media_type === 'video' ? VideoIcon : FileIcon
+          const Icon =
+            d.media_type === 'video' ? VideoIcon : d.media_type === 'audio' ? AudioIcon : FileIcon
           const meta =
-            d.media_type === 'video'
-              ? `video · ${formatTime(d.duration_s ?? 0)}`
-              : `${d.page_count ?? '?'} pages`
+            d.media_type === 'pdf'
+              ? `${d.page_count ?? '?'} pages`
+              : `${d.media_type} · ${formatTime(d.duration_s ?? 0)}`
           return (
             <li key={d.id} className="group relative">
               <button

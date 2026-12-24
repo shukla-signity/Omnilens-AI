@@ -15,12 +15,16 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from omnilens_api import conversations as chats
+from omnilens_api import memory as mem
+from omnilens_api.config import memory_window_turns
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
 from omnilens_api.llm.base import LLMProvider, get_llm
 from omnilens_api.prompting import (
+    EMPTY_CHAT_ANSWER,
     NO_DOCUMENTS_ANSWER,
     SYSTEM_PROMPT,
     build_user_prompt,
@@ -66,6 +70,10 @@ async def ask(
 
     scope: Scope = body.document_id
     cid = body.conversation_id
+    window = memory_window_turns()
+    memory = mem.Memory()
+    search_query = body.question  # what gets embedded and keyword-matched
+    condense_ms: float | None = None
     if cid is not None:
         if body.document_id is not None:
             raise HTTPException(422, "Use conversation_id or document_id, not both")
@@ -73,17 +81,22 @@ async def ask(
             raise HTTPException(404, "No such conversation")
         # The workspace rule: only this chat's documents. An empty chat searches nothing.
         scope = await chats.document_ids(conn, cid)
-        await chats.add_message(conn, cid, "user", body.question)
+        # Memory is read BEFORE this question is saved, so it holds only earlier turns.
+        memory = await mem.load(conn, cid, window)
+        if scope:  # an empty chat searches nothing, so a rewrite would be wasted
+            search_query = await mem.condense(llm, memory, body.question)
+        condense_ms = _ms(started)
+        await chats.add_message(conn, cid, "user", body.question, condensed_query=search_query)
         await chats.name_if_new(conn, cid, body.question)
         await conn.commit()  # the question is saved even if the LLM call fails later
 
     # Retrieval happens BEFORE the stream starts. If it fails, the client gets a normal
     # HTTP error instead of a half-open event stream, and the DB connection is released
     # as soon as we have the chunks (the LLM call can take many seconds).
-    vector = await asyncio.to_thread(embedder.embed_query, body.question)
+    vector = await asyncio.to_thread(embedder.embed_query, search_query)
     hits = await retrieve(
         conn,
-        body.question,
+        search_query,
         vector,
         k=body.k,
         document_id=scope,
@@ -128,8 +141,9 @@ async def ask(
         yield _event("sources", {"sources": sources})
         if not hits:
             # Nothing to ground on: answer without spending an LLM call (free-tier quota).
-            yield _event("token", {"text": NO_DOCUMENTS_ANSWER})
-            message_id = await save_answer(NO_DOCUMENTS_ANSWER)
+            canned = EMPTY_CHAT_ANSWER if scope == [] else NO_DOCUMENTS_ANSWER
+            yield _event("token", {"text": canned})
+            message_id = await save_answer(canned)
             yield _event(
                 "done",
                 {
@@ -138,7 +152,13 @@ async def ask(
                     "invalid_citations": [],
                     "cited_times": [],
                     "invalid_times": [],
-                    "timings_ms": {"retrieve": retrieve_ms, "ttft": None, "total": _ms(started)},
+                    "condensed_query": search_query if cid is not None else None,
+                    "timings_ms": {
+                        "condense": condense_ms,
+                        "retrieve": retrieve_ms,
+                        "ttft": None,
+                        "total": _ms(started),
+                    },
                 },
             )
             return
@@ -146,7 +166,9 @@ async def ask(
         parts: list[str] = []
         ttft_ms: float | None = None
         try:
-            async for text in llm.stream(SYSTEM_PROMPT, build_user_prompt(body.question, hits)):
+            async for text in llm.stream(
+                SYSTEM_PROMPT, build_user_prompt(body.question, hits, mem.render(memory))
+            ):
                 if ttft_ms is None:
                     ttft_ms = _ms(started)  # time to first token: what the user feels
                 parts.append(text)
@@ -174,7 +196,13 @@ async def ask(
                 "invalid_citations": invalid,
                 "cited_times": times,  # seconds into the video
                 "invalid_times": invalid_times,
-                "timings_ms": {"retrieve": retrieve_ms, "ttft": ttft_ms, "total": _ms(started)},
+                "condensed_query": search_query if cid is not None else None,
+                "timings_ms": {
+                    "condense": condense_ms,
+                    "retrieve": retrieve_ms,
+                    "ttft": ttft_ms,
+                    "total": _ms(started),
+                },
             },
         )
 
@@ -187,4 +215,10 @@ async def ask(
             # even if the location block forgot to (belt and braces with nginx.conf).
             "X-Accel-Buffering": "no",
         },
+        # Runs after the last byte is sent: the user never waits for the summary call.
+        background=(
+            BackgroundTask(mem.update_summary, request.app.state.engine, llm, cid, window)
+            if cid is not None
+            else None
+        ),
     )

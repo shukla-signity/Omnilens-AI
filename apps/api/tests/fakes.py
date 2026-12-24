@@ -63,6 +63,9 @@ class FakeLLM:
         self.calls: list[tuple[str, str]] = []  # (system, user) per call
         self.image_calls: list[tuple[int, str]] = []  # (image size, prompt) per describe_image
         self.image_replies: list[str | Exception] = []  # consumed one per call; empty = default
+        # Per-call scripts for stream(): consumed one per call, then `tokens` again. An
+        # Exception entry makes that call fail. Lets a test tell condense/answer/summary apart.
+        self.stream_replies: list[list[str] | Exception] = []
 
     async def describe_image(self, image: bytes, prompt: str, mime_type: str = "image/png") -> str:
         self.image_calls.append((len(image), prompt))
@@ -73,6 +76,13 @@ class FakeLLM:
 
     async def stream(self, system: str, user: str):
         self.calls.append((system, user))
+        if self.stream_replies:
+            reply = self.stream_replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            for t in reply:
+                yield t
+            return
         for i, t in enumerate(self.tokens):
             if self.fail_after is not None and i == self.fail_after:
                 raise self.error

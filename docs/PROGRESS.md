@@ -52,7 +52,12 @@
 ## Open questions
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
-## P3.5 (planned, design in `docs/ROADMAP.md` → P3.5)
+## P3.5 (in progress, branch `phase-3.5/conversations`; design in `docs/ROADMAP.md` → P3.5)
+- [x] 1. ADRs 0032 (window + rolling summary) and 0033 (condense with Gemini Flash via `LLMProvider`)
+- [x] 2. Migration 0007: `conversations`, `messages` (condensed query, sources snapshot), `conversation_documents` (6 schema tests, down/up verified)
+- [x] 3. `/conversations` CRUD + attach/detach; `/ask` takes `conversation_id`, saves both turns, searches only the chat's documents (empty chat = nothing). Scope-leak test mutation-checked (`55d0513`)
+- [x] 4. `memory.py`: follow-ups condensed before search (skipped on turn 1 and in empty chats; falls back to the question on error/odd output), answer prompt gets a `<conversation>` block, rolling summary updated in a background task after the response, retried if it fails. 295 tests, mutation-checked. **Not yet run against real Gemini** (needs the API rebuilt with migration 0007)
+- [ ] 5. Web: conversation list, thread view, `/c/:id`
 - Today `/ask` has **no conversation memory**: one question per request, the web keeps one answer, a refresh loses it. Uploads accept PDF and MP4/MOV only (m4a probably passes the `ftyp` sniff, untested); Excel lands in P6.
 
 ## Later (ideas, not in the current phase)

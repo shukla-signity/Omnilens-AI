@@ -53,3 +53,9 @@ def gemini_model() -> str:
     # A stable model name that exists on this API version (checked with models.list()).
     # "gemini-flash-latest" (missing) and "gemini-2.5-flash" (retired for new users) gave 404.
     return os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+
+
+def memory_window_turns() -> int:
+    """How many recent question/answer pairs the LLM sees word for word (ADR 0032). Older
+    turns survive only in the rolling summary. Bigger = more context and more tokens per turn."""
+    return int(os.environ.get("MEMORY_WINDOW_TURNS", "4"))

@@ -41,7 +41,7 @@ SYNC_TEST_DB_URL = _setup_test_database()
 def db():
     """A plain synchronous connection to the (empty) test database for assertions."""
     with psycopg.connect(SYNC_TEST_DB_URL, autocommit=True) as conn:
-        conn.execute("TRUNCATE documents, chunks, jobs RESTART IDENTITY CASCADE")
+        conn.execute("TRUNCATE documents, chunks, jobs, conversations RESTART IDENTITY CASCADE")
         yield conn
 
 

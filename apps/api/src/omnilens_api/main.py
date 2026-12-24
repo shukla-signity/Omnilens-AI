@@ -20,7 +20,7 @@ from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
 from omnilens_api.llm.base import LLMProvider
 from omnilens_api.llm.gemini import GeminiProvider
 from omnilens_api.rerank import FastEmbedReranker, Reranker
-from omnilens_api.routes import ask, documents, health, search
+from omnilens_api.routes import ask, conversations, documents, health, search
 
 
 def create_app(
@@ -61,6 +61,7 @@ def create_app(
     app.include_router(documents.router)
     app.include_router(search.router)
     app.include_router(ask.router)
+    app.include_router(conversations.router)
     return app
 
 

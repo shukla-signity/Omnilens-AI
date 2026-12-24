@@ -38,3 +38,5 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0029](0029-parent-child-chunking.md) | Parent-child (small-to-big) chunking | P3 | Accepted |
 | [0030](0030-heading-aware-chunking.md) | Heading-aware chunking for PDFs | P3 | Accepted |
 | [0031](0031-topic-segmentation-video.md) | Topic segmentation for video parents | P3 | Accepted |
+| [0032](0032-conversation-memory-window-summary.md) | Conversation memory: sliding window + rolling summary | P3.5 | Accepted |
+| [0033](0033-query-condensation-gemini.md) | Query condensation with Gemini Flash via `LLMProvider` | P3.5 | Accepted |

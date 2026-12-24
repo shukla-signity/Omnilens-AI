@@ -96,4 +96,5 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - **Keyword search:** Postgres full-text, generated `tsv` column + GIN index; fused with dense results by RRF (ADR 0027). `/search` and `/ask` take `mode=dense|keyword|hybrid` (default `dense` until measured).
 - **Reranker:** `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder via fastembed behind a `Reranker` protocol; `mode=rerank` = top-20 hybrid candidates re-scored (ADR 0028).
 - **Chunking:** small children are searched, their larger parents are read by the LLM (`parents` table, `chunks.parent_id`, ADR 0029); PDF chunks carry their section path (ADR 0030); video parents are cut at topic changes (ADR 0031). `/search` and `/ask` take `expand=false` to see the children.
+- **Conversations:** memory = last `MEMORY_WINDOW_TURNS` turns verbatim + a rolling summary on the conversation (ADR 0032); follow-ups are condensed into a standalone query by Gemini Flash via `LLMProvider` before retrieval, skipped on the first turn, stored as `messages.condensed_query` (ADR 0033).
 - **Tests never call real models or the LLM:** use `FakeEmbedder` / `FakeLLM` via dependency overrides.

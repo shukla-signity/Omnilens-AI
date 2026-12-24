@@ -12,10 +12,11 @@ import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from omnilens_api import conversations as chats
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
 from omnilens_api.llm.base import LLMProvider, get_llm
@@ -27,7 +28,7 @@ from omnilens_api.prompting import (
     check_time_citations,
 )
 from omnilens_api.rerank import Reranker, get_reranker
-from omnilens_api.retrieval import retrieve
+from omnilens_api.retrieval import Scope, retrieve
 
 router = APIRouter(tags=["ask"])
 log = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ class AskIn(BaseModel):
     document_id: int | None = None
     mode: Literal["dense", "keyword", "hybrid", "rerank"] = "dense"
     expand: bool = True  # read each matched chunk's larger parent (small-to-big)
+    # P3.5: ask inside a chat. The chat's documents become the search scope and both the
+    # question and the answer are saved to its history. Without it, /ask works as before.
+    conversation_id: int | None = None
 
 
 def _event(name: str, data: dict) -> str:
@@ -56,8 +60,22 @@ async def ask(
     embedder: Annotated[Embedder, Depends(get_embedder)],
     llm: Annotated[LLMProvider, Depends(get_llm)],
     reranker: Annotated[Reranker, Depends(get_reranker)],
+    request: Request,
 ) -> StreamingResponse:
     started = time.perf_counter()
+
+    scope: Scope = body.document_id
+    cid = body.conversation_id
+    if cid is not None:
+        if body.document_id is not None:
+            raise HTTPException(422, "Use conversation_id or document_id, not both")
+        if not await chats.exists(conn, cid):
+            raise HTTPException(404, "No such conversation")
+        # The workspace rule: only this chat's documents. An empty chat searches nothing.
+        scope = await chats.document_ids(conn, cid)
+        await chats.add_message(conn, cid, "user", body.question)
+        await chats.name_if_new(conn, cid, body.question)
+        await conn.commit()  # the question is saved even if the LLM call fails later
 
     # Retrieval happens BEFORE the stream starts. If it fails, the client gets a normal
     # HTTP error instead of a half-open event stream, and the DB connection is released
@@ -68,7 +86,7 @@ async def ask(
         body.question,
         vector,
         k=body.k,
-        document_id=body.document_id,
+        document_id=scope,
         mode=body.mode,
         reranker=reranker,
         expand=body.expand,
@@ -98,14 +116,24 @@ async def ask(
         for i, h in enumerate(hits, start=1)
     ]
 
+    async def save_answer(answer: str) -> int | None:
+        """Store the answer with a snapshot of its sources. Runs after the stream, so it
+        uses its own connection: the request's one may already be back in the pool."""
+        if cid is None:
+            return None
+        async with request.app.state.engine.begin() as c:
+            return await chats.add_message(c, cid, "assistant", answer, sources=sources)
+
     async def events() -> AsyncIterator[str]:
         yield _event("sources", {"sources": sources})
         if not hits:
             # Nothing to ground on: answer without spending an LLM call (free-tier quota).
             yield _event("token", {"text": NO_DOCUMENTS_ANSWER})
+            message_id = await save_answer(NO_DOCUMENTS_ANSWER)
             yield _event(
                 "done",
                 {
+                    "message_id": message_id,
                     "cited_pages": [],
                     "invalid_citations": [],
                     "cited_times": [],
@@ -137,9 +165,11 @@ async def ask(
         answer_text = "".join(parts)
         cited, invalid = check_citations(answer_text, hits)
         times, invalid_times = check_time_citations(answer_text, hits)
+        message_id = await save_answer(answer_text)
         yield _event(
             "done",
             {
+                "message_id": message_id,
                 "cited_pages": cited,
                 "invalid_citations": invalid,
                 "cited_times": times,  # seconds into the video

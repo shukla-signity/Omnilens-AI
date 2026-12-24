@@ -83,9 +83,9 @@ async def ask(
         scope = await chats.document_ids(conn, cid)
         # Memory is read BEFORE this question is saved, so it holds only earlier turns.
         memory = await mem.load(conn, cid, window)
-        if scope:  # an empty chat searches nothing, so a rewrite would be wasted
+        if scope and not memory.empty:  # turn 1, or an empty chat: no rewrite, no LLM call
             search_query = await mem.condense(llm, memory, body.question)
-        condense_ms = _ms(started)
+            condense_ms = _ms(started)
         await chats.add_message(conn, cid, "user", body.question, condensed_query=search_query)
         await chats.name_if_new(conn, cid, body.question)
         await conn.commit()  # the question is saved even if the LLM call fails later

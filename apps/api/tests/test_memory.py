@@ -44,6 +44,7 @@ def test_first_turn_makes_no_rewrite_call(chat, llm):
     done = ask(client, cid, "how many days to return an item for a refund")[-1][1]
     assert systems(llm) == [SYSTEM_PROMPT]  # the answer only
     assert done["condensed_query"] == "how many days to return an item for a refund"
+    assert done["timings_ms"]["condense"] is None  # no rewrite ran, so no rewrite time
 
 
 def test_follow_up_is_searched_with_the_rewrite(chat, llm):
@@ -59,6 +60,7 @@ def test_follow_up_is_searched_with_the_rewrite(chat, llm):
     assert "how many days to return an item for a refund" in llm.calls[0][1]
     assert events[0][1]["sources"][0]["filename"] == "warranty.pdf"
     assert events[-1][1]["condensed_query"] == "laptop warranty years hardware"
+    assert events[-1][1]["timings_ms"]["condense"] is not None
 
     saved = client.get(f"/conversations/{cid}").json()["messages"][2]
     assert (saved["content"], saved["condensed_query"]) == (

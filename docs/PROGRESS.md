@@ -1,7 +1,7 @@
 # Progress
 
-**Current phase:** P2 closing (all steps done, PR pending), then P3 Hybrid search + reranking (branch `phase-2/doc-video-intelligence`, stacked on `phase-1/thin-rag` until P1 merges)
-**Last updated:** 2026-12-20
+**Current phase:** P3 finishing (harder golden set + LLM judge, phase-3 note, PR), then P3.5 Conversational RAG & workspaces (branch `phase-3/hybrid-rerank`; P1 and P2 PRs still not merged)
+**Last updated:** 2026-12-24
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
@@ -36,7 +36,7 @@
 - [x] 8. Evals: verified by hand by the owner (2026-12-20): table citation highlights the right box, video citation jumps to the right second. **Harness numbers not recorded**, so nothing from P2 is citable yet; the golden set and measurements move to P3 step 1 (same treatment as P1 step 7)
 - [x] 9. CI (compose-smoke now checks upload = 202 and non-PDF = 415; the worker already starts in `compose up --wait`), `docs/learning/phase-2.md`, ARCHITECTURE "after P2" (also fixed the stale Redis lines: ADR 0021 uses Postgres). PR `phase-2/doc-video-intelligence` → `develop`: waiting for the user to confirm commit and push
 
-## P3 chunking upgrade (2026-12-24, code done on branch `phase-3/hybrid-rerank`, NOT committed, NOT deployed to the live stack)
+## P3 chunking upgrade (2026-12-24, code committed and pushed to `origin/phase-3/hybrid-rerank` as `1bbe01b`, `52d7a00`, `c6ea8be`; NOT deployed to the live stack)
 - [x] Parent-child chunking (ADR 0029, migration 0006), heading-aware PDF chunks (ADR 0030), topic-segmented video parents (ADR 0031). 276 tests pass (267 unit + 9 real Docling/Whisper).
 - [x] Measured on a SCRATCH database (real embedder, real Docling, stored transcripts; live stack untouched). `evals/p3/results/{baseline,step1,step2,step3}-rerank.json`: context hit@5 1.000 throughout (set too easy to rank strategies), hit@1 0.915 -> 0.894, MRR 0.947 -> 0.934 (about 1 question), video answer fully inside one source 55% -> 58% (n=33). Not a measured win yet: the answer-correctness judge is the missing piece.
 - [ ] Live stack still has the old chunks. To apply: rebuild `api` and `worker` images, then `POST /documents/{id}/reprocess` per document. **Wait until `aws-general.pdf` finishes in the worker** (Docling had been on it for 3 h at page ~1,800; recreating the worker kills it).
@@ -52,7 +52,11 @@
 ## Open questions
 - P1 PR (`phase-1/thin-rag` → `develop`) is not merged yet. Once it is, rebase P2 onto `develop`.
 
+## P3.5 (planned, design in `docs/ROADMAP.md` → P3.5)
+- Today `/ask` has **no conversation memory**: one question per request, the web keeps one answer, a refresh loses it. Uploads accept PDF and MP4/MOV only (m4a probably passes the `ftyp` sniff, untested); Excel lands in P6.
+
 ## Later (ideas, not in the current phase)
+- **AI topics to add later (2026-12-24 review):** MCP server exposing search/ask as tools (P6); agentic / corrective RAG (P6); semantic cache + model fallback Gemini → Groq (P4); indirect prompt injection from uploaded docs + PII redaction (P4); per-user ACL retrieval with Postgres RLS (P4/P9); embedding fine-tuning on the golden set (P7 option); ColPali-style visual retrieval (needs a GPU, Colab only).
 - **P2 step 8: window size no longer limits jump precision.** A citation now carries the time of the exact sentence (segments), so 30 s windows only affect retrieval context. Step 8 can compare window sizes (15/30/60 s) on retrieval quality alone. Videos processed before migration 0004 have no `segments` until reprocessed (the sidebar has a reprocess button per document).
 - **Web: no component tests yet.** The UI is verified with headless-Chrome scripts, not a committed test suite. A regression of this kind (the PDF box off by 32 px after a refactor) was caught only because the script compares the box with the API's stored fractions. Worth a small Playwright test in CI if the UI keeps growing.
 - **P2 step 7 lesson: models write citation lists.** Gemini wrote `[00:25, 00:45]` (several times in one bracket); the first parser only took one, so the citation silently vanished. Both ends (`prompting.py`, `App.tsx`) now accept `, ; & - and`; the prompt also asks for one time per bracket. Real-model output is the test that matters: add citation-format checks to the step 8 evals.

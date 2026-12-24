@@ -10,7 +10,8 @@ flowchart LR
   P0[P0 Foundations] --> P1[P1 Thin RAG]
   P1 --> P2[P2 Doc & video intelligence]
   P2 --> P3[P3 Hybrid search + rerank]
-  P3 --> P4[P4 LLMOps & guardrails]
+  P3 --> P35[P3.5 Conversations]
+  P35 --> P4[P4 LLMOps & guardrails]
   P4 --> P5[P5 GraphRAG]
   P5 --> P6[P6 Multi-agent]
   P6 --> P7[P7 Fine-tuned SLM]
@@ -77,6 +78,27 @@ Written during P0 so P3 can start from them. The model gets chosen by ADR in P3,
   | LLM-as-reranker (Gemini Flash, listwise) | free LLM API | Useful baseline; costs tokens and is slower; teaches the trade-off |
 - **What to measure:** recall@k, MRR and nDCG@5 for dense → hybrid → hybrid + rerank; p50/p95 rerank latency on the laptop CPU for N ∈ {20, 50, 100}; tokens sent to the LLM before and after. Record everything in `docs/learning/phase-3.md`. No assumed numbers.
 
+## P3.5: Conversational RAG & workspaces
+- **Goal:** multi-turn chats that remember context, survive a refresh, and each search only their own set of documents (PDF, video, audio).
+- **Why now:** `/ask` is single-turn today. A follow-up like "and how does it compare to last year?" is searched word for word, and "it" matches nothing. The web keeps one answer and a refresh loses it. P3's golden set saturates (hit@5 = 1.000), and query rewriting is the next retrieval lever.
+- **Core idea: a conversation is a workspace.** It owns its messages and its documents (`conversation_documents`). Retrieval is filtered to those documents, so chat B (PDF 2) never sees chat A (PDF 1). Reopening chat A later loads its history from Postgres and continues. A new PDF uploaded inside a chat is attached once its job finishes. An extended PDF becomes a **new version**: the chat moves to v2, and old answers keep citing v1 (citations store a snapshot of the source text).
+- **Flow:** follow-up → (history? condense into a standalone query) → hybrid+rerank `WHERE document_id IN chat docs` → prompt = system + rolling summary + last N turns + chunks → stream → save the message, its sources and the condensed query → update the summary in the background.
+- **Build:**
+  1. ADRs (memory strategy, condenser model, retrieval router, web routing, document versioning)
+  2. Migration 0007: `conversations`, `messages` (with `condensed_query`, `sources` snapshot, token counts), `conversation_documents`, `documents.version_of`/`version`
+  3. Conversation CRUD; `/ask` takes `conversation_id` and saves turns (without one it works as today)
+  4. Query condensation + rolling summary memory
+  5. Web: conversation list, thread view, `/c/:id` URLs (refresh and back work)
+  6. Attach/upload inside a chat + scope filter (+ a scope-leak test); audio uploads (test m4a, add MP3/WAV/WebM signatures, audio player)
+  7. Document versions with incremental ingest (hash chunk text, reuse unchanged embeddings)
+  8. Optimisations: skip retrieval when history suffices, sticky context (boost chunks cited last turn), per-document balanced retrieval fused with RRF
+  9. Query transformation experiments: multi-query + RRF, HyDE (`rewrite=` toggle)
+  10. Multi-turn evals, `docs/learning/phase-3.5.md`, PR
+- **Candidate options:** memory (full history / sliding window / window + rolling summary); condenser (main Gemini Flash / smaller Groq model); router (rules / LLM classifier); web routing (hand-rolled / React Router); versioning (new document row / version chain).
+- **Concepts:** coreference in follow-ups, query drift, bounded memory and token growth, HyDE, multi-query fusion, conversation-level evals, prompt caching of a stable prefix.
+- **Checkpoint:** a multi-turn golden set (~15 dialogues with pronoun follow-ups, a document switch and a return to an old chat), plus a table for raw follow-up vs condensed query vs multi-query vs HyDE: hit@k, judge correctness, scope-leak rate (must be 0), tokens per turn at turns 1/5/10, p50 latency.
+- **Resume:** "Conversational RAG with per-chat document workspaces, query condensation and bounded memory; follow-up hit@5 X → Y" (measured).
+
 ## P4: LLMOps & guardrails
 - **Goal:** see inside every request and catch bad answers automatically.
 - **Why now:** from here on, every phase should be measurable and debuggable. *(Moved earlier than in the original brief on purpose.)*
@@ -98,7 +120,7 @@ Written during P0 so P3 can start from them. The model gets chosen by ADR in P3,
 ## P6: Multi-agent "Deep Research & Action"
 - **Goal:** complex goals broken into steps by cooperating agents.
 - **Why now:** single-shot RAG can't plan, query data or take actions.
-- **Build:** planner agent; SQL/data analyst (read-only DB role, generates charts); researcher (internal graph + web search); action agent that drafts reports or calls webhooks **after human approval**.
+- **Build:** planner agent; SQL/data analyst (read-only DB role, generates charts); researcher (internal graph + web search); action agent that drafts reports or calls webhooks **after human approval**. **Excel/CSV uploads:** rows go into a read-only table the SQL analyst queries (sums and filters need SQL, not embeddings), plus per-sheet markdown chunks for lookup questions.
 - **Candidate options:** orchestration (LangGraph / CrewAI / plain function-calling loop); web search (Tavily free / Brave Search free / DuckDuckGo); charts (Vega-Lite / Recharts / Plotly).
 - **Concepts:** tool calling, agent state machines, checkpoints and interrupts (HITL), SQL safety, agent failure modes and loops.
 - **Checkpoint:** one goal runs end to end, with a visible plan, a chart and an approved Slack/GitHub webhook.

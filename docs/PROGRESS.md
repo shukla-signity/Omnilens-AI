@@ -1,6 +1,6 @@
 # Progress
 
-**Current phase:** P3 finishing (harder golden set + LLM judge, phase-3 note, PR), then P3.5 Conversational RAG & workspaces (branch `phase-3/hybrid-rerank`; P1 and P2 PRs still not merged)
+**Current phase:** P3.5 Conversational RAG & workspaces (starting 2026-12-24). P3's remaining eval work is **deferred** by the owner (see the P3 section); P1, P2 and P3 PRs are still not merged
 **Last updated:** 2026-12-24
 
 ## Done
@@ -40,7 +40,7 @@
 - [x] Parent-child chunking (ADR 0029, migration 0006), heading-aware PDF chunks (ADR 0030), topic-segmented video parents (ADR 0031). 276 tests pass (267 unit + 9 real Docling/Whisper).
 - [x] Measured on a SCRATCH database (real embedder, real Docling, stored transcripts; live stack untouched). `evals/p3/results/{baseline,step1,step2,step3}-rerank.json`: context hit@5 1.000 throughout (set too easy to rank strategies), hit@1 0.915 -> 0.894, MRR 0.947 -> 0.934 (about 1 question), video answer fully inside one source 55% -> 58% (n=33). Not a measured win yet: the answer-correctness judge is the missing piece.
 - [ ] Live stack still has the old chunks. To apply: rebuild `api` and `worker` images, then `POST /documents/{id}/reprocess` per document. **Wait until `aws-general.pdf` finishes in the worker** (Docling had been on it for 3 h at page ~1,800; recreating the worker kills it).
-- [ ] Next: harder golden questions + Gemini judge (correctness, faithfulness); a second, differently structured meeting video to check the topic cuts.
+- [ ] **Deferred (owner decision 2026-12-24, moved on to P3.5):** harder golden questions + Gemini judge (correctness, faithfulness); a second meeting video to check the topic cuts; `docs/learning/phase-3.md`. Consequence: **no P3 number is citable yet** (dense vs hybrid vs rerank is unmeasured on a set that can separate them). The judge is still needed for the P3.5 checkpoint, so it gets built in P3.5 step 10 at the latest.
 
 ## P3 prerequisites (measure first, from P2)
 - [~] Golden set (`evals/p3/golden.jsonl`): 51-question DRAFT + harness `evals/p3/run_eval.py` + baseline for the 4 retrieval modes written (2026-12-24). Pending: owner review, harder questions (hit@5 is already 1.000, so it cannot rank chunking strategies), no scan questions yet

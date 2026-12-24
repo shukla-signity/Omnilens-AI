@@ -32,6 +32,22 @@ class FakeEmbedder:
         return self._vec(text)
 
 
+class FakeReranker:
+    """Scores a passage by how many distinct question words it contains.
+
+    Deterministic and different from the fake embedder's ordering, so a test can tell
+    that the reranker (not the retrieval order) decided the result.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []  # (query, number of passages) per call
+
+    def score(self, query: str, passages: list[str]) -> list[float]:
+        self.calls.append((query, len(passages)))
+        words = set(re.findall(r"\w+", query.lower()))
+        return [float(len(words & set(re.findall(r"\w+", p.lower())))) for p in passages]
+
+
 class FakeLLM:
     """Streams scripted fragments and records what it was asked. Never touches a network."""
 

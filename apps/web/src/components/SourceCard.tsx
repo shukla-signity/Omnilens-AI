@@ -54,9 +54,18 @@ export function SourceCard({ source, active, onOpen, onSeek }: Props) {
         <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${kind.badge}`}>
           {kind.label}
         </span>
-        <span className="ml-auto text-xs text-zinc-400" title="Cosine distance: lower is closer">
-          distance {source.distance}
-        </span>
+        {source.rerank_score !== null ? (
+          <span
+            className="ml-auto text-xs font-medium text-accent dark:text-indigo-300"
+            title="Cross-encoder score: higher means the chunk answers the question better. Only comparable within one answer."
+          >
+            rerank {source.rerank_score.toFixed(2)}
+          </span>
+        ) : (
+          <span className="ml-auto text-xs text-zinc-400" title="Cosine distance: lower is closer">
+            distance {source.distance}
+          </span>
+        )}
       </div>
 
       {source.segments && source.segments.length > 0 ? (

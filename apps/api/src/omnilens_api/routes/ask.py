@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -26,7 +26,8 @@ from omnilens_api.prompting import (
     check_citations,
     check_time_citations,
 )
-from omnilens_api.retrieval import search
+from omnilens_api.rerank import Reranker, get_reranker
+from omnilens_api.retrieval import retrieve
 
 router = APIRouter(tags=["ask"])
 log = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     k: int = Field(default=5, ge=1, le=20)
     document_id: int | None = None
+    mode: Literal["dense", "keyword", "hybrid", "rerank"] = "dense"
+    expand: bool = True  # read each matched chunk's larger parent (small-to-big)
 
 
 def _event(name: str, data: dict) -> str:
@@ -52,6 +55,7 @@ async def ask(
     conn: Conn,
     embedder: Annotated[Embedder, Depends(get_embedder)],
     llm: Annotated[LLMProvider, Depends(get_llm)],
+    reranker: Annotated[Reranker, Depends(get_reranker)],
 ) -> StreamingResponse:
     started = time.perf_counter()
 
@@ -59,7 +63,16 @@ async def ask(
     # HTTP error instead of a half-open event stream, and the DB connection is released
     # as soon as we have the chunks (the LLM call can take many seconds).
     vector = await asyncio.to_thread(embedder.embed_query, body.question)
-    hits = await search(conn, vector, k=body.k, document_id=body.document_id)
+    hits = await retrieve(
+        conn,
+        body.question,
+        vector,
+        k=body.k,
+        document_id=body.document_id,
+        mode=body.mode,
+        reranker=reranker,
+        expand=body.expand,
+    )
     retrieve_ms = _ms(started)
 
     sources = [
@@ -77,6 +90,10 @@ async def ask(
             "start_s": h.start_s,
             "end_s": h.end_s,
             "segments": h.segments,
+            "rerank_score": h.rerank_score,
+            "parent_id": h.parent_id,
+            "matched_start_s": h.matched_start_s,
+            "matched_end_s": h.matched_end_s,
         }
         for i, h in enumerate(hits, start=1)
     ]

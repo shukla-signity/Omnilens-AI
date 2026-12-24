@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
-import { chunkAt, isPdfSource, type PdfSource, type Source } from './api'
+import { chunkAt, isPdfSource, type PdfSource, type RetrievalMode, type Source } from './api'
 import { Chat } from './components/Chat'
 import { MenuIcon } from './components/Icons'
 import { Sidebar } from './components/Sidebar'
@@ -20,6 +20,7 @@ function App() {
   const { docs, loadError, uploading, notice, dismissNotice, upload, reprocess } = useDocuments()
   const { answer, submit, streaming } = useAsk()
   const [scope, setScope] = useState<number | null>(null) // null = all documents
+  const [mode, setMode] = useState<RetrievalMode>('dense')
   const [viewing, setViewing] = useState<Viewing | null>(null)
   const [docsOpen, setDocsOpen] = useState(false) // the sidebar drawer, on narrow screens only
 
@@ -49,7 +50,7 @@ function App() {
 
   function onAsk(question: string) {
     setViewing(null)
-    void submit(question, scope)
+    void submit(question, scope, mode)
   }
 
   return (
@@ -104,6 +105,8 @@ function App() {
             scopeDoc={scopeDoc}
             hasReadyDocs={docs.some((d) => d.status === 'ready')}
             activeChunkId={viewing?.source.chunk_id ?? null}
+            mode={mode}
+            onModeChange={setMode}
             onAsk={onAsk}
             onClearScope={() => setScope(null)}
             onOpenPage={openPage}

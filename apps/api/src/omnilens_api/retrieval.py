@@ -1,10 +1,13 @@
 """Find the chunks closest in meaning to a question (ADR 0019)."""
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, replace
 
 from pgvector import Vector
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from omnilens_api.rerank import Reranker
 
 # How many candidates the HNSW graph search keeps while walking toward the query.
 # Higher = better recall, slower. 40 is pgvector's default; written out so it is visible
@@ -14,7 +17,7 @@ EF_SEARCH = 40
 _SELECT = """
     WITH nearest AS (
         SELECT id, document_id, page_number, chunk_index, content, kind, bbox,
-               start_s, end_s, segments, embedding <=> CAST(:query AS vector) AS distance
+               start_s, end_s, segments, parent_id, embedding <=> CAST(:query AS vector) AS distance
         FROM chunks
         {where}
         ORDER BY embedding <=> CAST(:query AS vector)
@@ -45,6 +48,32 @@ class Hit:
     # Transcript chunks: [{"s", "e", "t"}, ...], one entry per sentence with its own time.
     # None for PDFs and for videos processed before segments were stored.
     segments: list[dict] | None = None
+    # Set only by rerank mode: the cross-encoder's score (higher = better answer).
+    rerank_score: float | None = None
+    # The parent this chunk belongs to (None for tables, figures, scans and older documents).
+    parent_id: int | None = None
+    # Set only after `expand_to_parents`: where the chunk that MATCHED the question sits. The
+    # fields above then describe the parent (what the LLM reads); these keep the precise spot.
+    matched_start_s: float | None = None
+    matched_end_s: float | None = None
+
+
+def _to_hit(r) -> Hit:
+    return Hit(
+        chunk_id=r.id,
+        document_id=r.document_id,
+        filename=r.filename,
+        page_number=r.page_number,
+        chunk_index=r.chunk_index,
+        content=r.content,
+        distance=float(r.distance),
+        kind=r.kind,
+        bbox=r.bbox,  # psycopg decodes jsonb into a dict for us
+        start_s=r.start_s,
+        end_s=r.end_s,
+        segments=r.segments,  # jsonb -> list of dicts
+        parent_id=r.parent_id,
+    )
 
 
 async def search(
@@ -74,20 +103,183 @@ async def search(
     if document_id is not None:
         params["document_id"] = document_id
     rows = await conn.execute(text(_SELECT.format(where=where)), params)  # noqa: S608
-    return [
-        Hit(
-            chunk_id=r.id,
-            document_id=r.document_id,
-            filename=r.filename,
-            page_number=r.page_number,
-            chunk_index=r.chunk_index,
-            content=r.content,
-            distance=float(r.distance),
-            kind=r.kind,
-            bbox=r.bbox,  # psycopg decodes jsonb into a dict for us
-            start_s=r.start_s,
-            end_s=r.end_s,
-            segments=r.segments,  # jsonb -> list of dicts
+    return [_to_hit(r) for r in rows]
+
+
+# Reciprocal Rank Fusion constant from the original paper (Cormack et al., 2009). It damps
+# the gap between rank 1 and rank 2 so no single list can dominate the fused order.
+RRF_K = 60
+
+
+def fuse_rrf(rankings: list[list[Hit]], k: int = RRF_K, limit: int | None = None) -> list[Hit]:
+    """Merge several ranked hit lists into one with Reciprocal Rank Fusion.
+
+    Each chunk scores sum(1 / (k + rank)) over the lists it appears in (rank starts at 1).
+    Only ranks are used, never the raw scores, because cosine distance and keyword rank
+    live on different scales and cannot be added. A chunk found by both searches beats a
+    chunk found by one. Ties keep the order of first appearance, so the result is stable.
+    """
+    scores: dict[int, float] = {}
+    first_seen: dict[int, Hit] = {}
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking, start=1):
+            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank)
+            first_seen.setdefault(hit.chunk_id, hit)
+    order = sorted(scores, key=lambda cid: -scores[cid])  # sorted() is stable
+    fused = [first_seen[cid] for cid in order]
+    return fused if limit is None else fused[:limit]
+
+
+# Keyword search. `plainto_tsquery` turns the question into stemmed tokens joined by AND
+# ("how many days to return" -> 'day' & 'return'); we swap & for | so a chunk matching ANY
+# meaningful word qualifies, and ts_rank_cd orders them (more matches, closer together,
+# rank higher). Chunks matching nothing are not returned. The cosine distance is still
+# computed so every Hit carries a real distance, whichever search found it.
+_KEYWORD_SELECT = """
+    WITH q AS (
+        SELECT replace(plainto_tsquery('english', :text)::text, '&', '|')::tsquery AS tsq
+    ),
+    matched AS (
+        SELECT c.id, c.document_id, c.page_number, c.chunk_index, c.content, c.kind, c.bbox,
+               c.start_s, c.end_s, c.segments, c.parent_id,
+               c.embedding <=> CAST(:query AS vector) AS distance,
+               ts_rank_cd(c.tsv, q.tsq) AS rank
+        FROM chunks c, q
+        WHERE c.tsv @@ q.tsq {and_where}
+        ORDER BY rank DESC, c.id
+        LIMIT :k
+    )
+    SELECT m.*, d.filename
+    FROM matched m JOIN documents d ON d.id = m.document_id
+    ORDER BY m.rank DESC, m.id
+"""
+
+
+async def search_keyword(
+    conn: AsyncConnection,
+    text_query: str,
+    query_vector: list[float],
+    k: int = 5,
+    document_id: int | None = None,
+) -> list[Hit]:
+    """The k chunks sharing the most words with the question, best first (may be fewer)."""
+    and_where = "AND c.document_id = :document_id" if document_id is not None else ""
+    params: dict[str, object] = {
+        "text": text_query,
+        "query": Vector(query_vector).to_text(),
+        "k": k,
+    }
+    if document_id is not None:
+        params["document_id"] = document_id
+    rows = await conn.execute(text(_KEYWORD_SELECT.format(and_where=and_where)), params)  # noqa: S608
+    return [_to_hit(r) for r in rows]
+
+
+MODES = ("dense", "keyword", "hybrid", "rerank")
+
+# Hybrid asks each search for this many candidates before fusing, so a chunk ranked 12th
+# by one search can still win if the other search also likes it. Tune on the eval set.
+HYBRID_CANDIDATES = 20
+
+
+async def retrieve(
+    conn: AsyncConnection,
+    text_query: str,
+    query_vector: list[float],
+    k: int = 5,
+    document_id: int | None = None,
+    mode: str = "dense",
+    reranker: Reranker | None = None,
+    expand: bool = True,
+) -> list[Hit]:
+    """Top-k chunks by the chosen strategy, then (expand=True) each swapped for its parent.
+
+    dense = meaning, keyword = words, hybrid = both fused with RRF,
+    rerank = hybrid candidates re-scored by a cross-encoder.
+    """
+    hits = await _find(conn, text_query, query_vector, k, document_id, mode, reranker)
+    return await expand_to_parents(conn, hits) if expand else hits
+
+
+async def expand_to_parents(conn: AsyncConnection, hits: list[Hit]) -> list[Hit]:
+    """Small-to-big: show the LLM the PARENT of every matched child.
+
+    - Rank order is kept: a parent takes the rank of its best-ranked child.
+    - Two children of one parent become ONE hit (the LLM must not read the same text twice).
+    - A hit with no parent (table, figure, scan, an older document) passes through unchanged.
+    - The hit keeps the child's id, distance, bbox and rerank score (the precise match and the
+      highlight), but its text, page, times and sentences become the parent's.
+    """
+    ids = sorted({h.parent_id for h in hits if h.parent_id is not None})
+    if not ids:
+        return hits
+    rows = await conn.execute(
+        text(
+            "SELECT id, page_number, content, start_s, end_s, segments"
+            " FROM parents WHERE id = ANY(:ids)"
+        ),
+        {"ids": ids},
+    )
+    parents = {r.id: r for r in rows}
+    out: list[Hit] = []
+    seen: set[int] = set()
+    for h in hits:
+        if h.parent_id is None or h.parent_id not in parents:
+            out.append(h)
+            continue
+        if h.parent_id in seen:
+            continue
+        seen.add(h.parent_id)
+        p = parents[h.parent_id]
+        out.append(
+            replace(
+                h,
+                content=p.content,
+                page_number=p.page_number,
+                start_s=p.start_s,
+                end_s=p.end_s,
+                segments=p.segments,
+                matched_start_s=h.start_s,
+                matched_end_s=h.end_s,
+            )
         )
-        for r in rows
-    ]
+    return out
+
+
+async def _find(
+    conn: AsyncConnection,
+    text_query: str,
+    query_vector: list[float],
+    k: int,
+    document_id: int | None,
+    mode: str,
+    reranker: Reranker | None,
+) -> list[Hit]:
+    if mode == "dense":
+        return await search(conn, query_vector, k, document_id)
+    if mode == "keyword":
+        return await search_keyword(conn, text_query, query_vector, k, document_id)
+    if mode == "hybrid":
+        n = max(k, HYBRID_CANDIDATES)
+        dense = await search(conn, query_vector, n, document_id)
+        keyword = await search_keyword(conn, text_query, query_vector, n, document_id)
+        return fuse_rrf([dense, keyword], limit=k)
+    if mode == "rerank":
+        if reranker is None:
+            raise ValueError("rerank mode needs a reranker")
+        n = max(k, HYBRID_CANDIDATES)
+        dense = await search(conn, query_vector, n, document_id)
+        keyword = await search_keyword(conn, text_query, query_vector, n, document_id)
+        candidates = fuse_rrf([dense, keyword], limit=n)
+        return await rerank_hits(reranker, text_query, candidates, k)
+    raise ValueError(f"unknown retrieval mode: {mode!r}")
+
+
+async def rerank_hits(reranker: Reranker, query: str, hits: list[Hit], k: int) -> list[Hit]:
+    """Re-order `hits` by cross-encoder score and keep the best k (stable on ties)."""
+    if not hits:
+        return []
+    # The model is CPU-bound and blocking: keep it off the event loop.
+    scores = await asyncio.to_thread(reranker.score, query, [h.content for h in hits])
+    ranked = sorted(zip(hits, scores, strict=True), key=lambda pair: -pair[1])
+    return [replace(h, rerank_score=s) for h, s in ranked[:k]]

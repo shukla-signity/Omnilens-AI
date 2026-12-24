@@ -30,6 +30,12 @@ class Block:
     text: str  # paragraph text, or the table as markdown; "" until the vision model fills it
     bbox: BBox | None  # None when the parser cannot say where it was
     image: bytes | None = None  # PNG bytes, only for figure/scan blocks awaiting a description
+    # The section this block sits in, e.g. "7. Data warehouses › Slowly changing dimensions".
+    # None when the parser cannot tell (pypdf) or before the first heading.
+    heading: str | None = None
+    # True for the heading line itself. It is NOT chunked: its words travel as the `heading`
+    # prefix of every chunk under it, so they are not stored twice.
+    is_heading: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,25 @@ def bbox_to_fractions(
         round(clamp(right / page_width), 4),
         round(clamp(max(t, b)), 4),
     )
+
+
+HEADING_SEP = " › "
+MAX_HEADING_CHARS = 150  # a longer "heading" is a paragraph the layout model mislabelled
+
+
+def update_headings(stack: list[str], text: str, level: int) -> list[str]:
+    """The heading path after meeting a heading `text` of depth `level` (1 = top).
+
+    A heading closes every section at its depth or deeper and opens a new one:
+    [A, B] + C at level 2 -> [A, C]; + D at level 1 -> [D]. A jump (level 3 straight after
+    level 1) just nests under what exists, so one badly levelled heading cannot drop a path.
+    """
+    level = max(level, 1)
+    return [*stack[: level - 1], text]
+
+
+def heading_path(stack: list[str]) -> str | None:
+    return HEADING_SEP.join(stack) if stack else None
 
 
 MIN_FIGURE_AREA = 0.03  # a picture must cover at least 3% of the page to be worth a call
@@ -150,7 +175,7 @@ class DoclingParser:
     def parse(self, data: bytes) -> ParsedPdf:
         from docling.datamodel.base_models import DocumentStream
         from docling.exceptions import ConversionError
-        from docling_core.types.doc import PictureItem, TableItem
+        from docling_core.types.doc import PictureItem, SectionHeaderItem, TableItem, TitleItem
 
         try:
             result = self._converter.convert(
@@ -161,6 +186,7 @@ class DoclingParser:
         doc = result.document
 
         blocks: list[Block] = []
+        headings: list[str] = []  # the current section path while we walk in reading order
         for item, _level in doc.iterate_items():
             if not item.prov:
                 continue
@@ -170,6 +196,16 @@ class DoclingParser:
             bbox = bbox_to_fractions(
                 box.l, box.t, box.r, box.b, box.coord_origin.name, page.size.width, page.size.height
             )
+            if isinstance(item, SectionHeaderItem | TitleItem):
+                title = (item.text or "").strip()
+                if title and len(title) <= MAX_HEADING_CHARS:
+                    level = 1 if isinstance(item, TitleItem) else item.level
+                    headings = update_headings(headings, title, level)
+                    blocks.append(
+                        Block(prov.page_no, "text", title, bbox, None, heading_path(headings), True)
+                    )
+                    continue
+            where = heading_path(headings)
             if isinstance(item, PictureItem):
                 # Logos and icons are noise: only keep pictures big enough to carry content.
                 area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
@@ -178,7 +214,7 @@ class DoclingParser:
                     # off (the model then described "values" with no idea they were revenue).
                     # Crop the rendered page with a margin around the box instead.
                     png = render_region(data, prov.page_no, bbox, FIGURE_PADDING)
-                    blocks.append(Block(prov.page_no, "figure", "", bbox, png))
+                    blocks.append(Block(prov.page_no, "figure", "", bbox, png, where))
                 continue
             if isinstance(item, TableItem):
                 text = item.export_to_markdown(doc)
@@ -187,7 +223,7 @@ class DoclingParser:
                 text = getattr(item, "text", "") or ""
                 kind = "text"
             if text.strip():
-                blocks.append(Block(prov.page_no, kind, text.strip(), bbox))
+                blocks.append(Block(prov.page_no, kind, text.strip(), bbox, None, where))
 
         # A page with no text at all is a scan (or a picture of a page). Docling OCR is off,
         # so render the whole page and let the vision model read it; the figures on that page

@@ -1,0 +1,51 @@
+{"id": "v01", "question": "How many COVID cases did England lose from its daily numbers in October 2020, and why?", "category": "numeric", "expected": [{"doc": "vidssave.com", "ranges": [[26.4, 46.0]]}]}
+{"id": "v02", "question": "Why did NASA lose a 125 million dollar spacecraft?", "category": "fact", "expected": [{"doc": "vidssave.com", "ranges": [[56.4, 70.5]]}]}
+{"id": "v03", "question": "How much revenue did Unity say its bad training data would cost?", "category": "numeric", "expected": [{"doc": "vidssave.com", "ranges": [[46.2, 56.4]]}]}
+{"id": "v04", "question": "What are the five stages of the data engineering life cycle?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[149.2, 185.3], [1499.4, 1510.0]]}, {"doc": "Data Engineering Explained", "pages": [2, 3]}]}
+{"id": "v05", "question": "What is the difference between OLTP and OLAP?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[249.5, 263.0]]}, {"doc": "Data Engineering Explained", "pages": [4, 5]}]}
+{"id": "v06", "question": "Why shouldn't heavy reports run on the app database during dinner rush?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[290.3, 305.3]]}, {"doc": "Data Engineering Explained", "pages": [5]}]}
+{"id": "v07", "question": "Why does Parquet make files smaller and queries faster than CSV?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[345.5, 366.5]]}, {"doc": "Data Engineering Explained", "pages": [3]}]}
+{"id": "v08", "question": "How does saving files in one folder per day speed up a question about yesterday?", "category": "paraphrase", "expected": [{"doc": "vidssave.com", "ranges": [[374.7, 387.7]]}]}
+{"id": "v09", "question": "How do modern cloud warehouses stop the business team and the data science team from slowing each other down?", "category": "paraphrase", "expected": [{"doc": "vidssave.com", "ranges": [[419.1, 436.0]]}, {"doc": "Data Engineering Explained", "pages": [29]}]}
+{"id": "v10", "question": "What is schema on read and how is it different from schema on write?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[496.7, 507.6]]}, {"doc": "Data Engineering Explained", "pages": [7]}]}
+{"id": "v11", "question": "What is a data swamp and how do you avoid one?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[508.8, 529.6]]}]}
+{"id": "v12", "question": "How does a table format like Iceberg give you ACID transactions on plain files?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[559.6, 584.6]]}, {"doc": "Data Engineering Explained", "pages": [8]}]}
+{"id": "v13", "question": "Can I query a table exactly as it looked last Tuesday?", "category": "paraphrase", "expected": [{"doc": "vidssave.com", "ranges": [[584.6, 594.7]]}, {"doc": "Data Engineering Explained", "pages": [8]}]}
+{"id": "v14", "question": "How should I decide between batch and streaming?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[665.2, 677.4]]}, {"doc": "Data Engineering Explained", "pages": [13, 14]}]}
+{"id": "v15", "question": "Why can incremental loads based on an updated_at timestamp miss deleted rows?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[697.0, 712.8]]}, {"doc": "Data Engineering Explained", "pages": [11, 37]}]}
+{"id": "v16", "question": "What is change data capture and which tool reads the write-ahead log?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[716.1, 741.0]]}, {"doc": "Data Engineering Explained", "pages": [12]}]}
+{"id": "v17", "question": "Why did teams switch from ETL to ELT?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[828.0, 870.0]]}, {"doc": "Data Engineering Explained", "pages": [10]}]}
+{"id": "v18", "question": "How does SCD type 2 keep history when a restaurant moves to another city?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[949.9, 962.1]]}, {"doc": "Data Engineering Explained", "pages": [6, 37]}]}
+{"id": "v19", "question": "What is data skew in Spark and why is it a problem?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[1022.8, 1037.0]]}, {"doc": "Data Engineering Explained", "pages": [37]}]}
+{"id": "v20", "question": "What do the bronze, silver and gold layers contain?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[1054.0, 1075.0]]}, {"doc": "Data Engineering Explained", "pages": [19, 20]}]}
+{"id": "v21", "question": "What does dbt ref() do and what kinds of tests can dbt run?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[1081.7, 1102.0]]}, {"doc": "Data Engineering Explained", "pages": [20, 21]}]}
+{"id": "v22", "question": "What is reverse ETL and what example does the video give?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[1164.7, 1178.0]]}, {"doc": "Data Engineering Explained", "pages": [10]}]}
+{"id": "v23", "question": "What does idempotent mean for a pipeline and how do you achieve it?", "category": "explain", "expected": [{"doc": "vidssave.com", "ranges": [[1245.7, 1257.0]]}, {"doc": "Data Engineering Explained", "pages": [12, 37]}]}
+{"id": "v24", "question": "What happened when the app team renamed the amount column?", "category": "fact", "expected": [{"doc": "vidssave.com", "ranges": [[1277.6, 1293.8]]}]}
+{"id": "v25", "question": "What four things should data observability watch on every table?", "category": "fact", "expected": [{"doc": "vidssave.com", "ranges": [[1330.7, 1343.0]]}]}
+{"id": "v26", "question": "What are the three questions data governance comes down to?", "category": "fact", "expected": [{"doc": "vidssave.com", "ranges": [[1360.6, 1392.0]]}]}
+{"id": "p01", "question": "Which Azure service is used for catalog and governance?", "category": "table", "expected": [{"doc": "Data Engineering Explained", "pages": [32]}]}
+{"id": "p02", "question": "Which companies back Delta Lake, Iceberg and Hudi?", "category": "table", "expected": [{"doc": "Data Engineering Explained", "pages": [8]}]}
+{"id": "p03", "question": "Which certifications does the guide recommend for data engineers?", "category": "paraphrase", "expected": [{"doc": "Data Engineering Explained", "pages": [34]}]}
+{"id": "p04", "question": "How many weeks should I spend learning SQL according to the roadmap?", "category": "numeric", "expected": [{"doc": "Data Engineering Explained", "pages": [33]}]}
+{"id": "p05", "question": "What are the modes of AWS DMS?", "category": "fact", "expected": [{"doc": "Data Engineering Explained", "pages": [13]}]}
+{"id": "p06", "question": "What is the difference between Airflow and dbt?", "category": "table", "expected": [{"doc": "Data Engineering Explained", "pages": [23, 24]}]}
+{"id": "p07", "question": "How is Hadoop different from Spark in how it processes data?", "category": "table", "expected": [{"doc": "Data Engineering Explained", "pages": [18]}]}
+{"id": "p08", "question": "What does the end-to-end architecture diagram show?", "category": "figure", "expected": [{"doc": "Data Engineering Explained", "pages": [31]}]}
+{"id": "p09", "question": "Which tools can be used as the event backbone for streaming?", "category": "table", "expected": [{"doc": "Data Engineering Explained", "pages": [14]}]}
+{"id": "p10", "question": "What is micro-batch processing?", "category": "explain", "expected": [{"doc": "Data Engineering Explained", "pages": [14]}, {"doc": "vidssave.com", "ranges": [[648.1, 655.2]]}]}
+{"id": "p11", "question": "What is the difference between a star schema and a snowflake schema?", "category": "explain", "expected": [{"doc": "Data Engineering Explained", "pages": [6]}]}
+{"id": "p12", "question": "Which tools can push warehouse data back into Salesforce or HubSpot?", "category": "fact", "expected": [{"doc": "Data Engineering Explained", "pages": [10]}]}
+{"id": "p13", "question": "What is a watermark in stream processing?", "category": "fact", "expected": [{"doc": "Data Engineering Explained", "pages": [14, 39]}]}
+{"id": "p14", "question": "How do you reduce cost in the cloud for a data platform?", "category": "explain", "expected": [{"doc": "Data Engineering Explained", "pages": [27, 38]}]}
+{"id": "m01", "question": "What is the refund policy?", "category": "cross-doc", "expected": [{"doc": "meeting.mp4", "ranges": [[4.2, 8.0]]}, {"doc": "planning.mp4", "ranges": [[4.1, 11.9]]}]}
+{"id": "m02", "question": "How much extra does express shipping cost?", "category": "numeric", "expected": [{"doc": "planning.mp4", "ranges": [[15.6, 24.3]]}]}
+{"id": "m03", "question": "When is the office relocation?", "category": "cross-doc", "expected": [{"doc": "meeting.mp4", "ranges": [[28.2, 37.3]]}, {"doc": "planning.mp4", "ranges": [[25.9, 28.8]]}]}
+{"id": "m04", "question": "How many backend engineers will be hired?", "category": "asr-noise", "expected": [{"doc": "planning.mp4", "ranges": [[35.8, 45.1]]}]}
+{"id": "m05", "question": "What are the marketing and cloud budgets?", "category": "numeric", "expected": [{"doc": "planning.mp4", "ranges": [[45.1, 56.0]]}]}
+{"id": "t01", "question": "What is the unit price of a Gizmo and how many are there?", "category": "table", "expected": [{"doc": "price-table", "pages": [1]}]}
+{"id": "t02", "question": "How long does shipping take within the country?", "category": "cross-doc", "expected": [{"doc": "price-table", "pages": [1]}, {"doc": "meeting.mp4", "ranges": [[15.6, 18.2]]}, {"doc": "planning.mp4", "ranges": [[13.2, 15.6]]}]}
+{"id": "u01", "question": "Who is the chief executive officer of FoodCo?", "category": "unanswerable", "expected": []}
+{"id": "u02", "question": "What does the guide say about GraphQL federation?", "category": "unanswerable", "expected": []}
+{"id": "u03", "question": "How many dollars does one Snowflake credit cost?", "category": "unanswerable", "expected": []}
+{"id": "u04", "question": "What is the average salary of a data engineer in Germany?", "category": "unanswerable", "expected": []}

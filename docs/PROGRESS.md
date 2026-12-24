@@ -36,8 +36,14 @@
 - [x] 8. Evals: verified by hand by the owner (2026-12-20): table citation highlights the right box, video citation jumps to the right second. **Harness numbers not recorded**, so nothing from P2 is citable yet; the golden set and measurements move to P3 step 1 (same treatment as P1 step 7)
 - [x] 9. CI (compose-smoke now checks upload = 202 and non-PDF = 415; the worker already starts in `compose up --wait`), `docs/learning/phase-2.md`, ARCHITECTURE "after P2" (also fixed the stale Redis lines: ADR 0021 uses Postgres). PR `phase-2/doc-video-intelligence` → `develop`: waiting for the user to confirm commit and push
 
+## P3 chunking upgrade (2026-12-24, code done on branch `phase-3/hybrid-rerank`, NOT committed, NOT deployed to the live stack)
+- [x] Parent-child chunking (ADR 0029, migration 0006), heading-aware PDF chunks (ADR 0030), topic-segmented video parents (ADR 0031). 276 tests pass (267 unit + 9 real Docling/Whisper).
+- [x] Measured on a SCRATCH database (real embedder, real Docling, stored transcripts; live stack untouched). `evals/p3/results/{baseline,step1,step2,step3}-rerank.json`: context hit@5 1.000 throughout (set too easy to rank strategies), hit@1 0.915 -> 0.894, MRR 0.947 -> 0.934 (about 1 question), video answer fully inside one source 55% -> 58% (n=33). Not a measured win yet: the answer-correctness judge is the missing piece.
+- [ ] Live stack still has the old chunks. To apply: rebuild `api` and `worker` images, then `POST /documents/{id}/reprocess` per document. **Wait until `aws-general.pdf` finishes in the worker** (Docling had been on it for 3 h at page ~1,800; recreating the worker kills it).
+- [ ] Next: harder golden questions + Gemini judge (correctness, faithfulness); a second, differently structured meeting video to check the topic cuts.
+
 ## P3 prerequisites (measure first, from P2)
-- [ ] Golden set (`evals/p3/golden.jsonl`) incl. table, scan, figure and video questions; first real hit@k / MRR / latency numbers for P1 and P2
+- [~] Golden set (`evals/p3/golden.jsonl`): 51-question DRAFT + harness `evals/p3/run_eval.py` + baseline for the 4 retrieval modes written (2026-12-24). Pending: owner review, harder questions (hit@5 is already 1.000, so it cannot rank chunking strategies), no scan questions yet
 - [ ] Docling s/page on a real multi-page PDF (only a 1-page synthetic one measured: ~4.9 s)
 - [ ] Whisper real-time factor on a real 10+ minute video (only a 37 s synthetic clip: 0.20)
 - [ ] Window size 15 / 30 / 60 s compared on retrieval only

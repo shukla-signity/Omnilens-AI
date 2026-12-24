@@ -33,3 +33,8 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0024](0024-speech-to-text-faster-whisper.md) | Speech-to-text: faster-whisper `small` (local) | P2 | Accepted |
 | [0025](0025-web-pdf-viewer-react-pdf.md) | Web PDF viewer: react-pdf | P2 | Accepted |
 | [0026](0026-web-styling-tailwind.md) | Web styling: Tailwind CSS v4 | P2 | Accepted |
+| [0027](0027-keyword-search-postgres-fts.md) | Keyword search: Postgres full-text (`tsvector` + GIN) | P3 | Accepted |
+| [0028](0028-reranker-minilm-fastembed.md) | Reranker: ms-marco-MiniLM-L-6 cross-encoder via fastembed | P3 | Accepted |
+| [0029](0029-parent-child-chunking.md) | Parent-child (small-to-big) chunking | P3 | Accepted |
+| [0030](0030-heading-aware-chunking.md) | Heading-aware chunking for PDFs | P3 | Accepted |
+| [0031](0031-topic-segmentation-video.md) | Topic segmentation for video parents | P3 | Accepted |

@@ -68,36 +68,47 @@ def test_worker_transcribes_windows_and_stores_timestamped_chunks(client, db):
     ingest_pending_video(client, transcriber)
 
     doc = client.get(f"/documents/{doc_id}").json()
-    assert (doc["status"], doc["duration_s"], doc["chunk_count"]) == ("ready", 22.0, 1)
+    assert (doc["status"], doc["duration_s"]) == ("ready", 22.0)
     assert doc["page_count"] is None
-    kind, page, start, end, content = db.execute(
-        "SELECT kind, page_number, start_s, end_s, content FROM chunks"
+    # Small children (about one sentence each here) are what search finds ...
+    assert doc["chunk_count"] == 3
+    kind, page, start, end = db.execute(
+        "SELECT kind, page_number, start_s, end_s FROM chunks ORDER BY chunk_index"
     ).fetchone()
-    assert (kind, page, start, end) == ("transcript", None, 0.0, 22.0)
+    assert (kind, page, start, end) == ("transcript", None, 0.0, 6.0)
+    # ... and one parent holds the whole 22 s that the LLM will read.
+    p_start, p_end, content = db.execute("SELECT start_s, end_s, content FROM parents").fetchone()
+    assert (p_start, p_end) == (0.0, 22.0)
     assert "refund policy" in content and "shipping" in content
     assert transcriber.paths[0].name.endswith(".mp4")
 
 
-def test_a_long_transcript_becomes_several_overlapping_timed_chunks(client, db):
+def test_a_long_transcript_becomes_consecutive_parents_with_small_children_inside(client, db):
     segments = [
         Segment(i * 10.0, (i + 1) * 10.0, f"sentence number {i} about topic {i}") for i in range(30)
     ]
     upload_video(client)
     ingest_pending_video(client, FakeTranscriber(segments))
-    rows = db.execute("SELECT start_s, end_s FROM chunks ORDER BY chunk_index").fetchall()
-    assert len(rows) > 1
-    assert rows[0][0] == 0.0 and rows[-1][1] == 300.0
-    assert all(end - start <= 60 for start, end in rows)
-    assert all(b[0] < a[1] for a, b in zip(rows, rows[1:], strict=False))  # overlap
+    parents = db.execute("SELECT start_s, end_s FROM parents ORDER BY start_s").fetchall()
+    assert len(parents) > 1
+    assert parents[0][0] == 0.0 and parents[-1][1] == 300.0
+    assert all(20 <= end - start <= 90 for start, end in parents)  # topic-sized, not runts
+    # Parents tile the video: each one starts where the previous ended, no gap, no overlap.
+    assert all(b[0] == a[1] for a, b in zip(parents, parents[1:], strict=False))
+    children = db.execute("SELECT start_s, end_s FROM chunks ORDER BY chunk_index").fetchall()
+    assert len(children) > len(parents)
+    assert all(end - start <= 12 or end - start == 10 for start, end in children)
 
 
 def test_reprocessing_a_video_replaces_its_chunks_instead_of_duplicating(client, db):
     upload_video(client)
     ingest_pending_video(client, FakeTranscriber())
+    before = db.execute("SELECT count(*) FROM chunks").fetchone()[0]
     db.execute("UPDATE documents SET status = 'queued'")
     db.execute("INSERT INTO jobs (kind, payload) VALUES ('ingest_video', '{\"document_id\": 1}')")
     ingest_pending_video(client, FakeTranscriber())
-    assert db.execute("SELECT count(*) FROM chunks").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM chunks").fetchone()[0] == before
+    assert db.execute("SELECT count(*) FROM parents").fetchone()[0] == 1
 
 
 def test_video_without_speech_fails_with_a_clear_message_and_is_not_retried(client, db):
@@ -170,4 +181,4 @@ def test_video_file_is_served_as_mp4_with_range_support(client):
 
 def test_listing_shows_media_type_and_duration(transcribed):
     (doc,) = transcribed.get("/documents").json()
-    assert (doc["media_type"], doc["duration_s"], doc["chunk_count"]) == ("video", 22.0, 1)
+    assert (doc["media_type"], doc["duration_s"], doc["chunk_count"]) == ("video", 22.0, 3)

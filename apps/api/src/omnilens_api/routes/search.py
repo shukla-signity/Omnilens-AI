@@ -29,6 +29,9 @@ class HitOut(BaseModel):
     end_s: float | None
     segments: list[dict] | None  # transcript chunks: one {s, e, t} per sentence
     rerank_score: float | None  # rerank mode only
+    parent_id: int | None  # the parent whose text `content` holds (None: returned as it is)
+    matched_start_s: float | None  # video: where the chunk that matched sits (content = parent)
+    matched_end_s: float | None
 
 
 class SearchOut(BaseModel):
@@ -49,6 +52,9 @@ async def search_chunks(
     mode: Annotated[
         Literal["dense", "keyword", "hybrid", "rerank"], Query(description="How to find chunks")
     ] = "dense",
+    expand: Annotated[
+        bool, Query(description="Swap each matched chunk for its larger parent (small-to-big)")
+    ] = True,
 ) -> SearchOut:
     t = time.perf_counter()
     # Questions are embedded with the *query* method (bge adds an instruction prefix).
@@ -57,7 +63,7 @@ async def search_chunks(
 
     t = time.perf_counter()
     hits = await retrieve(
-        conn, q, vector, k=k, document_id=document_id, mode=mode, reranker=reranker
+        conn, q, vector, k=k, document_id=document_id, mode=mode, reranker=reranker, expand=expand
     )
     search_ms = round((time.perf_counter() - t) * 1000, 1)
 

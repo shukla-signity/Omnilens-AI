@@ -99,11 +99,25 @@ def ask(client, question="how long does express shipping take"):
     return parse_sse(resp.text)
 
 
-def test_thirty_second_windows_give_the_player_a_close_start(video_client):
+def test_a_source_is_the_parent_but_remembers_which_small_chunk_matched(video_client):
+    # The 60 s talk is cut into topic parents; several small children of one parent match the
+    # question, and they come back as ONE source (the LLM must not read the same minute twice).
     sources = ask(video_client)[0][1]["sources"]
-    assert len(sources) == 3 and {s["kind"] for s in sources} == {"transcript"}
-    assert all(s["end_s"] - s["start_s"] <= 30 for s in sources)
-    assert all(s["page_number"] is None for s in sources)
+    assert 1 <= len(sources) <= 3 and {s["kind"] for s in sources} == {"transcript"}
+    assert len({s["parent_id"] for s in sources}) == len(sources)  # no parent twice
+    for source in sources:
+        assert (
+            source["end_s"] - source["start_s"]
+            > source["matched_end_s"] - source["matched_start_s"]
+        )
+        assert (
+            source["start_s"]
+            <= source["matched_start_s"]
+            < source["matched_end_s"]
+            <= source["end_s"]
+        )
+        assert source["matched_end_s"] - source["matched_start_s"] <= 12
+        assert source["page_number"] is None and len(source["segments"]) >= 2
 
 
 def test_ask_over_a_video_reports_the_cited_time(video_client):

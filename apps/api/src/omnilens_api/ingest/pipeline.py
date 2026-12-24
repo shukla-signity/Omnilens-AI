@@ -15,11 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from omnilens_api.embeddings import EMBEDDING_DIM, Embedder
-from omnilens_api.ingest.chunking import chunk_blocks
+from omnilens_api.ingest.chunking import chunk_hierarchical
 from omnilens_api.ingest.layout import PdfParser
 from omnilens_api.ingest.pdf import PdfError
+from omnilens_api.ingest.topics import topic_groups
 from omnilens_api.ingest.transcribe import MediaError, Transcriber
-from omnilens_api.ingest.video import window_segments
+from omnilens_api.ingest.video import build_parents
 from omnilens_api.ingest.vision import describe_blocks
 from omnilens_api.llm.base import LLMProvider
 
@@ -50,6 +51,34 @@ async def set_status(
         {"id": document_id, "status": status, "error": error},
     )
     await conn.commit()
+
+
+async def _replace_parents(
+    conn: AsyncConnection, document_id: int, parents: list[dict]
+) -> list[int]:
+    """Delete this document's old chunks and parents, insert the new parents, return their ids.
+
+    Parents go in first because each child row points at one. Chunks are deleted explicitly
+    (not only through the parent's ON DELETE CASCADE) because tables and figures have no parent.
+    The caller commits, so old and new never mix: a retry replaces the earlier attempt.
+    """
+    await conn.execute(text("DELETE FROM chunks WHERE document_id = :id"), {"id": document_id})
+    await conn.execute(text("DELETE FROM parents WHERE document_id = :id"), {"id": document_id})
+    ids: list[int] = []
+    for p in parents:
+        row = await conn.execute(
+            text(
+                """
+                INSERT INTO parents (document_id, page_number, content, start_s, end_s, segments)
+                VALUES (:document_id, :page_number, :content, :start_s, :end_s,
+                        CAST(:segments AS jsonb))
+                RETURNING id
+                """
+            ),
+            {"document_id": document_id, **p},
+        )
+        ids.append(row.scalar_one())
+    return ids
 
 
 async def ingest_pdf(
@@ -93,7 +122,8 @@ async def ingest_pdf(
     t = time.perf_counter()
     blocks, vision = await describe_blocks(parsed.blocks, llm, max_vlm_calls)
     vision_ms = _ms(t)
-    chunks = chunk_blocks(blocks)
+    hierarchy = chunk_hierarchical(blocks)
+    chunks = hierarchy.chunks
     if not chunks:
         hint = "" if llm else " (no vision model configured: set GEMINI_API_KEY to read scans)"
         raise PermanentIngestError(f"No extractable text in this PDF{hint}")
@@ -105,14 +135,27 @@ async def ingest_pdf(
         raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
 
     t = time.perf_counter()
-    await conn.execute(text("DELETE FROM chunks WHERE document_id = :id"), {"id": document_id})
+    parent_ids = await _replace_parents(
+        conn,
+        document_id,
+        [
+            {
+                "page_number": p.page_number,
+                "content": p.content,
+                "start_s": None,
+                "end_s": None,
+                "segments": None,
+            }
+            for p in hierarchy.parents
+        ],
+    )
     await conn.execute(
         text(
             """
             INSERT INTO chunks (document_id, page_number, chunk_index, content, kind, bbox,
-                                embedding)
+                                parent_id, embedding)
             VALUES (:document_id, :page_number, :chunk_index, :content, :kind,
-                    CAST(:bbox AS jsonb), CAST(:embedding AS vector))
+                    CAST(:bbox AS jsonb), :parent_id, CAST(:embedding AS vector))
             """
         ),
         [
@@ -123,6 +166,7 @@ async def ingest_pdf(
                 "content": c.content,
                 "kind": c.kind,
                 "bbox": json.dumps(dict(zip("ltrb", c.bbox, strict=True))) if c.bbox else None,
+                "parent_id": parent_ids[c.parent_ix] if c.parent_ix is not None else None,
                 "embedding": Vector(v).to_text(),
             }
             for c, v in zip(chunks, vectors, strict=True)
@@ -183,9 +227,17 @@ async def ingest_video(
         raise PermanentIngestError(str(exc)) from exc
     transcribe_ms = _ms(t)
 
-    chunks = window_segments(transcript.segments)
-    if not chunks:
+    if not transcript.segments:
         raise PermanentIngestError("No speech was found in this video")
+    # Parents are cut where the subject changes: embed every sentence, find the valleys in
+    # similarity between neighbours (ingest/topics.py), then build small children inside each.
+    t = time.perf_counter()
+    sentence_vectors = await asyncio.to_thread(
+        embedder.embed_passages, [s.text for s in transcript.segments]
+    )
+    topic_ms = _ms(t)
+    parents = build_parents(topic_groups(transcript.segments, sentence_vectors))
+    chunks = [child for p in parents for child in p.children]
 
     t = time.perf_counter()
     vectors = await asyncio.to_thread(embedder.embed_passages, [c.content for c in chunks])
@@ -194,19 +246,38 @@ async def ingest_video(
         raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
 
     t = time.perf_counter()
-    await conn.execute(text("DELETE FROM chunks WHERE document_id = :id"), {"id": document_id})
+    parent_ids = await _replace_parents(
+        conn,
+        document_id,
+        [
+            {
+                "page_number": None,
+                "content": p.content,
+                "start_s": p.start_s,
+                "end_s": p.end_s,
+                "segments": json.dumps(
+                    [{"s": g.start_s, "e": g.end_s, "t": g.text} for g in p.segments]
+                ),
+            }
+            for p in parents
+        ],
+    )
+    # Each child's parent: children are listed parent by parent, in the same order.
+    child_parent = [pid for pid, p in zip(parent_ids, parents, strict=True) for _ in p.children]
     await conn.execute(
         text(
             """
             INSERT INTO chunks (document_id, page_number, chunk_index, content, kind,
-                                start_s, end_s, segments, embedding)
+                                start_s, end_s, segments, parent_id, embedding)
             VALUES (:document_id, NULL, :chunk_index, :content, 'transcript',
-                    :start_s, :end_s, CAST(:segments AS jsonb), CAST(:embedding AS vector))
+                    :start_s, :end_s, CAST(:segments AS jsonb), :parent_id,
+                    CAST(:embedding AS vector))
             """
         ),
         [
             {
                 "document_id": document_id,
+                "parent_id": pid,
                 "chunk_index": c.chunk_index,
                 "content": c.content,
                 "start_s": c.start_s,
@@ -217,7 +288,7 @@ async def ingest_video(
                 ),
                 "embedding": Vector(v).to_text(),
             }
-            for c, v in zip(chunks, vectors, strict=True)
+            for c, v, pid in zip(chunks, vectors, child_parent, strict=True)
         ],
     )
     await conn.execute(
@@ -225,14 +296,15 @@ async def ingest_video(
         {"id": document_id, "d": transcript.duration_s},
     )
     await conn.commit()  # chunks and 'ready' become visible together, or not at all
-    timings = {"transcribe": transcribe_ms, "embed": embed_ms, "store": _ms(t)}
+    timings = {"transcribe": transcribe_ms, "topics": topic_ms, "embed": embed_ms, "store": _ms(t)}
     log.info(
-        "ingested video document=%s duration_s=%s segments=%s chunks=%s language=%s "
+        "ingested video document=%s duration_s=%s segments=%s chunks=%s parents=%s language=%s "
         "realtime_factor=%.2f timings_ms=%s",
         document_id,
         transcript.duration_s,
         len(transcript.segments),
         len(chunks),
+        len(parents),
         transcript.language,
         # >1 means slower than real time. This is the number ADR 0024 told us to measure.
         (transcribe_ms / 1000) / transcript.duration_s if transcript.duration_s else 0.0,

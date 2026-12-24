@@ -17,7 +17,7 @@ EF_SEARCH = 40
 _SELECT = """
     WITH nearest AS (
         SELECT id, document_id, page_number, chunk_index, content, kind, bbox,
-               start_s, end_s, segments, embedding <=> CAST(:query AS vector) AS distance
+               start_s, end_s, segments, parent_id, embedding <=> CAST(:query AS vector) AS distance
         FROM chunks
         {where}
         ORDER BY embedding <=> CAST(:query AS vector)
@@ -50,6 +50,12 @@ class Hit:
     segments: list[dict] | None = None
     # Set only by rerank mode: the cross-encoder's score (higher = better answer).
     rerank_score: float | None = None
+    # The parent this chunk belongs to (None for tables, figures, scans and older documents).
+    parent_id: int | None = None
+    # Set only after `expand_to_parents`: where the chunk that MATCHED the question sits. The
+    # fields above then describe the parent (what the LLM reads); these keep the precise spot.
+    matched_start_s: float | None = None
+    matched_end_s: float | None = None
 
 
 def _to_hit(r) -> Hit:
@@ -66,6 +72,7 @@ def _to_hit(r) -> Hit:
         start_s=r.start_s,
         end_s=r.end_s,
         segments=r.segments,  # jsonb -> list of dicts
+        parent_id=r.parent_id,
     )
 
 
@@ -134,7 +141,7 @@ _KEYWORD_SELECT = """
     ),
     matched AS (
         SELECT c.id, c.document_id, c.page_number, c.chunk_index, c.content, c.kind, c.bbox,
-               c.start_s, c.end_s, c.segments,
+               c.start_s, c.end_s, c.segments, c.parent_id,
                c.embedding <=> CAST(:query AS vector) AS distance,
                ts_rank_cd(c.tsv, q.tsq) AS rank
         FROM chunks c, q
@@ -183,12 +190,71 @@ async def retrieve(
     document_id: int | None = None,
     mode: str = "dense",
     reranker: Reranker | None = None,
+    expand: bool = True,
 ) -> list[Hit]:
-    """Top-k chunks by the chosen strategy.
+    """Top-k chunks by the chosen strategy, then (expand=True) each swapped for its parent.
 
     dense = meaning, keyword = words, hybrid = both fused with RRF,
     rerank = hybrid candidates re-scored by a cross-encoder.
     """
+    hits = await _find(conn, text_query, query_vector, k, document_id, mode, reranker)
+    return await expand_to_parents(conn, hits) if expand else hits
+
+
+async def expand_to_parents(conn: AsyncConnection, hits: list[Hit]) -> list[Hit]:
+    """Small-to-big: show the LLM the PARENT of every matched child.
+
+    - Rank order is kept: a parent takes the rank of its best-ranked child.
+    - Two children of one parent become ONE hit (the LLM must not read the same text twice).
+    - A hit with no parent (table, figure, scan, an older document) passes through unchanged.
+    - The hit keeps the child's id, distance, bbox and rerank score (the precise match and the
+      highlight), but its text, page, times and sentences become the parent's.
+    """
+    ids = sorted({h.parent_id for h in hits if h.parent_id is not None})
+    if not ids:
+        return hits
+    rows = await conn.execute(
+        text(
+            "SELECT id, page_number, content, start_s, end_s, segments"
+            " FROM parents WHERE id = ANY(:ids)"
+        ),
+        {"ids": ids},
+    )
+    parents = {r.id: r for r in rows}
+    out: list[Hit] = []
+    seen: set[int] = set()
+    for h in hits:
+        if h.parent_id is None or h.parent_id not in parents:
+            out.append(h)
+            continue
+        if h.parent_id in seen:
+            continue
+        seen.add(h.parent_id)
+        p = parents[h.parent_id]
+        out.append(
+            replace(
+                h,
+                content=p.content,
+                page_number=p.page_number,
+                start_s=p.start_s,
+                end_s=p.end_s,
+                segments=p.segments,
+                matched_start_s=h.start_s,
+                matched_end_s=h.end_s,
+            )
+        )
+    return out
+
+
+async def _find(
+    conn: AsyncConnection,
+    text_query: str,
+    query_vector: list[float],
+    k: int,
+    document_id: int | None,
+    mode: str,
+    reranker: Reranker | None,
+) -> list[Hit]:
     if mode == "dense":
         return await search(conn, query_vector, k, document_id)
     if mode == "keyword":

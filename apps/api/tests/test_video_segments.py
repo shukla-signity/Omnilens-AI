@@ -82,10 +82,12 @@ def video_client(make_client):
 
 
 def test_segments_are_stored_with_the_chunks(video_client, db):
-    # 37 s of speech with 30 s windows = 2 overlapping chunks. Together they must hold every
-    # sentence with its own time (the overlap sentence appears in both).
+    # Small children together must hold every sentence with its own time, and so must the one
+    # parent (what the LLM reads), which keeps them in order.
     rows = db.execute("SELECT segments FROM chunks ORDER BY chunk_index").fetchall()
-    assert len(rows) == 2
+    assert len(rows) > 2
+    (parent_segments,) = db.execute("SELECT segments FROM parents").fetchone()
+    assert [s["s"] for s in parent_segments] == [0.0, 4.2, 14.1, 18.2, 26.6, 28.2]
     stored = {seg["s"]: seg["t"] for (segs,) in rows for seg in segs}
     assert sorted(stored) == [0.0, 4.2, 14.1, 18.2, 26.6, 28.2]
     assert stored[14.1] == "Next topic is shipping."
@@ -171,7 +173,7 @@ def test_transcript_of_an_old_video_falls_back_to_its_chunks(video_client, db):
     doc_id = video_client.get("/documents").json()[0]["id"]
     db.execute("UPDATE chunks SET segments = NULL")
     rows = video_client.get(f"/documents/{doc_id}/transcript").json()
-    assert len(rows) == 2 and rows[0]["start_s"] == 0.0 and "Welcome" in rows[0]["text"]
+    assert len(rows) >= 2 and rows[0]["start_s"] == 0.0 and "Welcome" in rows[0]["text"]
 
 
 def test_transcript_of_a_pdf_or_unknown_document_is_404(client):

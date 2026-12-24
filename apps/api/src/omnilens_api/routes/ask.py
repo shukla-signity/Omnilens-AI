@@ -38,6 +38,7 @@ class AskIn(BaseModel):
     k: int = Field(default=5, ge=1, le=20)
     document_id: int | None = None
     mode: Literal["dense", "keyword", "hybrid", "rerank"] = "dense"
+    expand: bool = True  # read each matched chunk's larger parent (small-to-big)
 
 
 def _event(name: str, data: dict) -> str:
@@ -70,6 +71,7 @@ async def ask(
         document_id=body.document_id,
         mode=body.mode,
         reranker=reranker,
+        expand=body.expand,
     )
     retrieve_ms = _ms(started)
 
@@ -89,6 +91,9 @@ async def ask(
             "end_s": h.end_s,
             "segments": h.segments,
             "rerank_score": h.rerank_score,
+            "parent_id": h.parent_id,
+            "matched_start_s": h.matched_start_s,
+            "matched_end_s": h.matched_end_s,
         }
         for i, h in enumerate(hits, start=1)
     ]

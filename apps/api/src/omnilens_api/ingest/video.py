@@ -75,6 +75,91 @@ def window_segments(
     return chunks
 
 
+# --- Parent-child chunking (small-to-big) -------------------------------------------------
+#
+# Search finds a CHILD (about one thought, ~12 s: small enough that its embedding means one
+# thing). The LLM then reads the child's PARENT (~60 s: enough to understand it and to hold an
+# answer that a child boundary would have cut in half). Starting values; the evals tune them.
+PARENT_TARGET_S = 60.0
+PARENT_MAX_CHARS = 2000
+CHILD_TARGET_S = 12.0
+CHILD_MAX_CHARS = 400
+
+
+@dataclass(frozen=True)
+class VideoParent:
+    content: str
+    start_s: float
+    end_s: float
+    segments: list[Segment]  # every sentence of the parent, each with its own time
+    children: list[VideoChunk]  # chunk_index is global across the whole video
+
+
+def group_segments(
+    segments: list[Segment],
+    target_s: float = PARENT_TARGET_S,
+    max_chars: int = PARENT_MAX_CHARS,
+) -> list[list[Segment]]:
+    """Cut `segments` into consecutive groups with NO overlap (a sentence is in one group).
+
+    Same stopping rule as `window_segments` (time or characters, whichever first, and a group
+    always takes its first sentence), but no shared sentence: a parent is context for the
+    LLM, not a search window, so repeating text between parents would only waste its budget.
+    """
+    groups: list[list[Segment]] = []
+    n = len(segments)
+    start = 0
+    while start < n:
+        end = start + 1
+        chars = len(segments[start].text)
+        while end < n:
+            chars_with_next = chars + 1 + len(segments[end].text)
+            if (
+                segments[end].end_s - segments[start].start_s > target_s
+                or chars_with_next > max_chars
+            ):
+                break
+            chars = chars_with_next
+            end += 1
+        groups.append(segments[start:end])
+        start = end
+    return groups
+
+
+def build_parents(
+    groups: list[list[Segment]],
+    child_target_s: float = CHILD_TARGET_S,
+    child_max_chars: int = CHILD_MAX_CHARS,
+) -> list[VideoParent]:
+    """One parent per group; its children are small overlapping windows INSIDE the group.
+
+    Children are built per group, so a child never straddles two parents and always has
+    exactly one parent to hand the LLM. Within a parent, children still overlap by one
+    sentence (an idea crossing a child cut stays whole in one child).
+    """
+    parents: list[VideoParent] = []
+    next_index = 0
+    for group in groups:
+        if not group:
+            continue
+        children = []
+        for child in window_segments(group, child_target_s, child_max_chars):
+            children.append(
+                VideoChunk(next_index, child.content, child.start_s, child.end_s, child.segments)
+            )
+            next_index += 1
+        parents.append(
+            VideoParent(
+                content=" ".join(s.text for s in group),
+                start_s=group[0].start_s,
+                end_s=group[-1].end_s,
+                segments=group,
+                children=children,
+            )
+        )
+    return parents
+
+
 def format_time(seconds: float) -> str:
     """92.4 -> '01:32'; 3725 -> '1:02:05'. What a citation shows to a human."""
     total = int(seconds)

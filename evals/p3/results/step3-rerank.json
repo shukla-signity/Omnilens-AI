@@ -1,0 +1,597 @@
+{
+ "summary": {
+  "mode": "rerank",
+  "expand": true,
+  "k": 5,
+  "scope": "all",
+  "coverage": 0.5,
+  "n": 47,
+  "hit@1": 0.8936170212765957,
+  "hit@5": 1.0,
+  "mrr": 0.9343971631205673,
+  "matched_hit@1": 0.8723404255319149,
+  "matched_hit@5": 0.9574468085106383,
+  "matched_mrr": 0.9078014184397163,
+  "mean_sources": 4.212765957446808,
+  "mean_chars": 533.0858585858585,
+  "mean_video_s": 41.373972602739734,
+  "retrieve_ms_median": 747.8,
+  "retrieve_ms_p95": 1017.0
+ },
+ "questions": [
+  {
+   "id": "v01",
+   "category": "numeric",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:0-70s",
+    "vidssave.com G:1273-1311s",
+    "vidssave.com G:257-318s"
+   ]
+  },
+  {
+   "id": "v02",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:0-70s",
+    "vidssave.com G:1273-1311s",
+    "Data Engineeri:p1"
+   ]
+  },
+  {
+   "id": "v03",
+   "category": "numeric",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:0-70s",
+    "vidssave.com G:1273-1311s"
+   ]
+  },
+  {
+   "id": "v04",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:119-172s",
+    "Data Engineeri:p3",
+    "vidssave.com G:70-119s",
+    "vidssave.com G:172-229s",
+    "Data Engineeri:p2"
+   ]
+  },
+  {
+   "id": "v05",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p5",
+    "Data Engineeri:p4",
+    "Data Engineeri:p4",
+    "Data Engineeri:p4",
+    "Data Engineeri:p5"
+   ]
+  },
+  {
+   "id": "v06",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:257-318s",
+    "Data Engineeri:p1",
+    "Data Engineeri:p5"
+   ]
+  },
+  {
+   "id": "v07",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p3",
+    "vidssave.com G:550-574s",
+    "vidssave.com G:369-415s",
+    "Data Engineeri:p26",
+    "Data Engineeri:p8"
+   ]
+  },
+  {
+   "id": "v08",
+   "category": "paraphrase",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:369-415s",
+    "vidssave.com G:257-318s",
+    "vidssave.com G:318-340s",
+    "vidssave.com G:602-629s"
+   ]
+  },
+  {
+   "id": "v09",
+   "category": "paraphrase",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:415-443s",
+    "Data Engineeri:p10",
+    "Data Engineeri:p27",
+    "Data Engineeri:p29"
+   ]
+  },
+  {
+   "id": "v10",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:494-523s",
+    "Data Engineeri:p7",
+    "Data Engineeri:p9",
+    "vidssave.com G:574-602s"
+   ]
+  },
+  {
+   "id": "v11",
+   "category": "explain",
+   "rank": 2,
+   "rank_matched": 2,
+   "got": [
+    "Data Engineeri:p7",
+    "vidssave.com G:494-523s",
+    "Data Engineeri:p19",
+    "Data Engineeri:p9",
+    "Data Engineeri:p1"
+   ]
+  },
+  {
+   "id": "v12",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:550-574s",
+    "Data Engineeri:p8",
+    "Data Engineeri:p8",
+    "Data Engineeri:p36",
+    "Data Engineeri:p36"
+   ]
+  },
+  {
+   "id": "v13",
+   "category": "paraphrase",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:574-602s",
+    "Data Engineeri:p8",
+    "vidssave.com G:340-369s",
+    "vidssave.com G:893-938s"
+   ]
+  },
+  {
+   "id": "v14",
+   "category": "explain",
+   "rank": 2,
+   "rank_matched": 2,
+   "got": [
+    "vidssave.com G:602-629s",
+    "Data Engineeri:p13",
+    "Data Engineeri:p37",
+    "vidssave.com G:629-677s"
+   ]
+  },
+  {
+   "id": "v15",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:677-713s",
+    "Data Engineeri:p11",
+    "Data Engineeri:p12",
+    "Data Engineeri:p36"
+   ]
+  },
+  {
+   "id": "v16",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:713-733s",
+    "Data Engineeri:p12",
+    "vidssave.com G:733-816s",
+    "Data Engineeri:p12"
+   ]
+  },
+  {
+   "id": "v17",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p10",
+    "vidssave.com G:869-893s",
+    "vidssave.com G:816-869s",
+    "Data Engineeri:p36"
+   ]
+  },
+  {
+   "id": "v18",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p6",
+    "Data Engineeri:p35",
+    "vidssave.com G:938-962s",
+    "Data Engineeri:p37"
+   ]
+  },
+  {
+   "id": "v19",
+   "category": "explain",
+   "rank": 4,
+   "rank_matched": null,
+   "got": [
+    "Data Engineeri:p19",
+    "Data Engineeri:p18",
+    "Data Engineeri:p18",
+    "vidssave.com G:1000-1039s"
+   ]
+  },
+  {
+   "id": "v20",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p20",
+    "Data Engineeri:p31",
+    "Data Engineeri:p34",
+    "vidssave.com G:1039-1075s"
+   ]
+  },
+  {
+   "id": "v21",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:1075-1105s",
+    "Data Engineeri:p34",
+    "vidssave.com G:1311-1347s",
+    "Data Engineeri:p24"
+   ]
+  },
+  {
+   "id": "v22",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p10",
+    "vidssave.com G:1165-1206s",
+    "vidssave.com G:1417-1470s",
+    "Data Engineeri:p15"
+   ]
+  },
+  {
+   "id": "v23",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p12",
+    "Data Engineeri:p37",
+    "vidssave.com G:1246-1273s",
+    "Data Engineeri:p36"
+   ]
+  },
+  {
+   "id": "v24",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:1273-1311s",
+    "vidssave.com G:1311-1347s",
+    "vidssave.com G:733-816s",
+    "Data Engineeri:p3"
+   ]
+  },
+  {
+   "id": "v25",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "vidssave.com G:1311-1347s",
+    "Data Engineeri:p26",
+    "vidssave.com G:1417-1470s",
+    "Data Engineeri:p25"
+   ]
+  },
+  {
+   "id": "v26",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": null,
+   "got": [
+    "vidssave.com G:1347-1388s",
+    "Data Engineeri:p3",
+    "Data Engineeri:p25",
+    "vidssave.com G:1105-1138s",
+    "Data Engineeri:p26"
+   ]
+  },
+  {
+   "id": "p01",
+   "category": "table",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p32",
+    "Data Engineeri:p26",
+    "vidssave.com G:1388-1417s",
+    "Data Engineeri:p13",
+    "Data Engineeri:p16"
+   ]
+  },
+  {
+   "id": "p02",
+   "category": "table",
+   "rank": 3,
+   "rank_matched": 3,
+   "got": [
+    "Data Engineeri:p29",
+    "Data Engineeri:p28",
+    "Data Engineeri:p8",
+    "Data Engineeri:p8",
+    "Data Engineeri:p36"
+   ]
+  },
+  {
+   "id": "p03",
+   "category": "paraphrase",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p34",
+    "Data Engineeri:p1",
+    "Data Engineeri:p3",
+    "Data Engineeri:p2",
+    "vidssave.com G:70-119s"
+   ]
+  },
+  {
+   "id": "p04",
+   "category": "numeric",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p33",
+    "Data Engineeri:p34"
+   ]
+  },
+  {
+   "id": "p05",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p13",
+    "Data Engineeri:p16",
+    "Data Engineeri:p35",
+    "Data Engineeri:p17",
+    "Data Engineeri:p12"
+   ]
+  },
+  {
+   "id": "p06",
+   "category": "table",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p24",
+    "Data Engineeri:p30",
+    "Data Engineeri:p23",
+    "Data Engineeri:p23",
+    "Data Engineeri:p33"
+   ]
+  },
+  {
+   "id": "p07",
+   "category": "table",
+   "rank": 3,
+   "rank_matched": 3,
+   "got": [
+    "Data Engineeri:p17",
+    "Data Engineeri:p29",
+    "Data Engineeri:p18",
+    "Data Engineeri:p18",
+    "Data Engineeri:p18"
+   ]
+  },
+  {
+   "id": "p08",
+   "category": "figure",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p31",
+    "Data Engineeri:p31",
+    "Data Engineeri:p31",
+    "26c10d61-8de2-:p4",
+    "26c10d61-8de2-:p4"
+   ]
+  },
+  {
+   "id": "p09",
+   "category": "table",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p14",
+    "Data Engineeri:p14",
+    "Data Engineeri:p15",
+    "Data Engineeri:p13",
+    "vidssave.com G:629-677s"
+   ]
+  },
+  {
+   "id": "p10",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p14",
+    "Data Engineeri:p13",
+    "vidssave.com G:602-629s",
+    "vidssave.com G:629-677s",
+    "Data Engineeri:p18"
+   ]
+  },
+  {
+   "id": "p11",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p6",
+    "Data Engineeri:p5",
+    "vidssave.com G:893-938s",
+    "Data Engineeri:p6"
+   ]
+  },
+  {
+   "id": "p12",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p10",
+    "Data Engineeri:p15",
+    "vidssave.com G:1165-1206s",
+    "Data Engineeri:p6",
+    "Data Engineeri:p15"
+   ]
+  },
+  {
+   "id": "p13",
+   "category": "fact",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p14",
+    "Data Engineeri:p13",
+    "Data Engineeri:p11",
+    "Data Engineeri:p14",
+    "Data Engineeri:p34"
+   ]
+  },
+  {
+   "id": "p14",
+   "category": "explain",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "Data Engineeri:p38",
+    "Data Engineeri:p33",
+    "vidssave.com G:415-443s",
+    "Data Engineeri:p37",
+    "vidssave.com G:443-494s"
+   ]
+  },
+  {
+   "id": "m01",
+   "category": "cross-doc",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "planning.mp4:0-24s",
+    "meeting.mp4:0-37s",
+    "vidssave.com G:1246-1273s"
+   ]
+  },
+  {
+   "id": "m02",
+   "category": "numeric",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "planning.mp4:0-24s",
+    "meeting.mp4:0-37s",
+    "planning.mp4:24-60s",
+    "vidssave.com G:0-70s"
+   ]
+  },
+  {
+   "id": "m03",
+   "category": "cross-doc",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "meeting.mp4:0-37s",
+    "planning.mp4:24-60s",
+    "26c10d61-8de2-:p5",
+    "5d23ab88-187f-:p5"
+   ]
+  },
+  {
+   "id": "m04",
+   "category": "asr-noise",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "planning.mp4:24-60s",
+    "Data Engineeri:p34",
+    "vidssave.com G:172-229s",
+    "Data Engineeri:p2",
+    "Data Engineeri:p2"
+   ]
+  },
+  {
+   "id": "m05",
+   "category": "numeric",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "planning.mp4:24-60s",
+    "vidssave.com G:1417-1470s",
+    "Data Engineeri:p16",
+    "Data Engineeri:p38"
+   ]
+  },
+  {
+   "id": "t01",
+   "category": "table",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "price-table.pd:p1",
+    "price-table.pd:p1",
+    "vidssave.com G:0-70s",
+    "vidssave.com G:962-1000s"
+   ]
+  },
+  {
+   "id": "t02",
+   "category": "cross-doc",
+   "rank": 1,
+   "rank_matched": 1,
+   "got": [
+    "price-table.pd:p1",
+    "meeting.mp4:0-37s",
+    "planning.mp4:0-24s"
+   ]
+  }
+ ]
+}

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  deleteDocument,
   errorText,
   listDocuments,
   reprocessDocument,
   uploadDocument,
   type DocumentInfo,
+  type UploadResult,
+  uploadVersion,
 } from '../api'
 
 export type Notice = { tone: 'ok' | 'error'; text: string }
@@ -43,12 +46,13 @@ export function useDocuments() {
     return () => clearInterval(timer)
   }, [pending, refresh])
 
+  /** Upload a file, optionally straight into a chat. Returns the document, or null on failure. */
   const upload = useCallback(
-    async (file: File) => {
+    async (file: File, conversationId?: number): Promise<UploadResult | null> => {
       setUploading(true)
       setNotice(null)
       try {
-        const r = await uploadDocument(file)
+        const r = await uploadDocument(file, conversationId)
         setNotice({
           tone: 'ok',
           text: r.already_uploaded
@@ -56,8 +60,10 @@ export function useDocuments() {
             : `${r.filename} uploaded. Processing in the background…`,
         })
         await refresh()
+        return r
       } catch (err) {
         setNotice({ tone: 'error', text: `Upload failed: ${errorText(err)}` })
+        return null
       } finally {
         setUploading(false)
       }
@@ -78,5 +84,55 @@ export function useDocuments() {
     [refresh],
   )
 
-  return { docs, loadError, uploading, notice, dismissNotice: () => setNotice(null), upload, reprocess }
+  /** Upload a new version of document `id`. */
+  const uploadNewVersion = useCallback(
+    async (id: number, file: File) => {
+      setUploading(true)
+      setNotice(null)
+      try {
+        const r = await uploadVersion(id, file)
+        setNotice({
+          tone: 'ok',
+          text: `${r.filename} uploaded as version ${r.version}. Only changed pages are processed; chats switch to it when it is ready.`,
+        })
+        await refresh()
+      } catch (err) {
+        setNotice({ tone: 'error', text: `New version failed: ${errorText(err)}` })
+      } finally {
+        setUploading(false)
+      }
+    },
+    [refresh],
+  )
+
+  /** Delete a document. Returns true when it is gone. */
+  const remove = useCallback(
+    async (id: number): Promise<boolean> => {
+      setNotice(null)
+      const name = docs.find((d) => d.id === id)?.filename ?? 'The document'
+      try {
+        await deleteDocument(id)
+        setDocs((all) => all.filter((d) => d.id !== id))
+        setNotice({ tone: 'ok', text: `${name} was deleted.` })
+        return true
+      } catch (err) {
+        setNotice({ tone: 'error', text: `Could not delete: ${errorText(err)}` })
+        await refresh()
+        return false
+      }
+    },
+    [docs, refresh],
+  )
+
+  return {
+    docs,
+    loadError,
+    uploading,
+    notice,
+    dismissNotice: () => setNotice(null),
+    upload,
+    reprocess,
+    remove,
+    uploadNewVersion,
+  }
 }

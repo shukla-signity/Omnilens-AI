@@ -1,6 +1,7 @@
 """Find the chunks closest in meaning to a question (ADR 0019)."""
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from pgvector import Vector
@@ -76,11 +77,26 @@ def _to_hit(r) -> Hit:
     )
 
 
+# Where a search may look: None = every document, an int = one document, a list = a chat's
+# document set (P3.5). An EMPTY list means "nothing": a chat with no documents must not fall
+# back to searching everything, or one chat would leak another chat's files.
+Scope = int | Sequence[int] | None
+
+
+def _scope_filter(column: str, scope: Scope) -> tuple[str, dict[str, object]]:
+    """SQL condition + params restricting `column` to the scope ('' = no restriction)."""
+    if scope is None:
+        return "", {}
+    if isinstance(scope, int):
+        return f"{column} = :document_id", {"document_id": scope}
+    return f"{column} = ANY(:document_ids)", {"document_ids": list(scope)}
+
+
 async def search(
     conn: AsyncConnection,
     query_vector: list[float],
     k: int = 5,
-    document_id: int | None = None,
+    document_id: Scope = None,
 ) -> list[Hit]:
     """The k chunks nearest to `query_vector`, nearest first, optionally in one document."""
     # Settings last until the end of the current transaction only (the `true` argument),
@@ -98,10 +114,9 @@ async def search(
         ),
         {"ef": str(EF_SEARCH)},
     )
-    where = "WHERE document_id = :document_id" if document_id is not None else ""
-    params: dict[str, object] = {"query": Vector(query_vector).to_text(), "k": k}
-    if document_id is not None:
-        params["document_id"] = document_id
+    condition, scope_params = _scope_filter("document_id", document_id)
+    where = f"WHERE {condition}" if condition else ""
+    params: dict[str, object] = {"query": Vector(query_vector).to_text(), "k": k, **scope_params}
     rows = await conn.execute(text(_SELECT.format(where=where)), params)  # noqa: S608
     return [_to_hit(r) for r in rows]
 
@@ -160,17 +175,17 @@ async def search_keyword(
     text_query: str,
     query_vector: list[float],
     k: int = 5,
-    document_id: int | None = None,
+    document_id: Scope = None,
 ) -> list[Hit]:
     """The k chunks sharing the most words with the question, best first (may be fewer)."""
-    and_where = "AND c.document_id = :document_id" if document_id is not None else ""
+    condition, scope_params = _scope_filter("c.document_id", document_id)
+    and_where = f"AND {condition}" if condition else ""
     params: dict[str, object] = {
         "text": text_query,
         "query": Vector(query_vector).to_text(),
         "k": k,
+        **scope_params,
     }
-    if document_id is not None:
-        params["document_id"] = document_id
     rows = await conn.execute(text(_KEYWORD_SELECT.format(and_where=and_where)), params)  # noqa: S608
     return [_to_hit(r) for r in rows]
 
@@ -187,7 +202,7 @@ async def retrieve(
     text_query: str,
     query_vector: list[float],
     k: int = 5,
-    document_id: int | None = None,
+    document_id: Scope = None,
     mode: str = "dense",
     reranker: Reranker | None = None,
     expand: bool = True,
@@ -251,7 +266,7 @@ async def _find(
     text_query: str,
     query_vector: list[float],
     k: int,
-    document_id: int | None,
+    document_id: Scope,
     mode: str,
     reranker: Reranker | None,
 ) -> list[Hit]:

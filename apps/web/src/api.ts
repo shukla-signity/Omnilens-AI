@@ -22,10 +22,14 @@ export type DocumentInfo = {
   sha256: string
   status: 'queued' | 'processing' | 'ready' | 'failed'
   error: string | null
-  media_type: 'pdf' | 'video'
+  media_type: 'pdf' | 'video' | 'audio' // audio and video share the transcript pipeline
+  mime_type: string | null // what the upload check recognised; null for files from before P3.5
   page_count: number | null // PDFs only; unknown until the worker has read the file
   duration_s: number | null // videos only; known once transcribed
   chunk_count: number
+  version: number // 1, 2, 3... (ADR 0035)
+  version_of: number | null // the version this one replaces
+  superseded: boolean // a newer version exists: hidden in the library, citations still open it
 }
 
 // Upload answers 202 at once: the worker does the slow part (ADR 0021).
@@ -59,6 +63,21 @@ export async function reprocessDocument(id: number): Promise<DocumentInfo> {
   return (await resp.json()) as DocumentInfo
 }
 
+/** Upload a new version of a document (ADR 0035). For a PDF only changed pages are parsed. */
+export async function uploadVersion(id: number, file: File): Promise<DocumentInfo> {
+  const form = new FormData()
+  form.append('file', file)
+  const resp = await fetch(`/api/documents/${id}/versions`, { method: 'POST', body: form })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as DocumentInfo
+}
+
+/** Delete a document everywhere (chunks, chat links, file). 409 while it is being processed. */
+export async function deleteDocument(id: number): Promise<void> {
+  const resp = await fetch(`/api/documents/${id}`, { method: 'DELETE' })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+}
+
 export type TranscriptLine = { start_s: number; end_s: number; text: string }
 
 /** Every sentence of a video, each with its own time, for the player's side panel. */
@@ -68,9 +87,11 @@ export async function fetchTranscript(id: number, signal?: AbortSignal): Promise
   return (await resp.json()) as TranscriptLine[]
 }
 
-export async function uploadDocument(file: File): Promise<UploadResult> {
+/** Upload a file; with `conversationId` it joins that chat at once (P3.5). */
+export async function uploadDocument(file: File, conversationId?: number): Promise<UploadResult> {
   const form = new FormData()
   form.append('file', file) // the browser sets the multipart boundary header itself
+  if (conversationId !== undefined) form.append('conversation_id', String(conversationId))
   const resp = await fetch('/api/documents', { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as UploadResult
@@ -132,7 +153,14 @@ export function chunkAt(sources: Source[], seconds: number): Source | undefined 
   )
 }
 
-export type Timings = { retrieve: number; ttft: number | null; total: number }
+// `condense` is null when no rewrite ran (first turn, or outside a chat). All times are
+// milliseconds from the start of the request, so they add up along the way.
+export type Timings = {
+  condense?: number | null
+  retrieve: number
+  ttft: number | null
+  total: number
+}
 
 export type AskEvent =
   | { type: 'sources'; sources: Source[] }
@@ -144,6 +172,8 @@ export type AskEvent =
       cited_times: number[] // seconds into a video
       invalid_times: number[]
       timings_ms: Timings
+      message_id: number | null // the saved answer, when asked inside a chat
+      condensed_query: string | null // what was actually searched (P3.5, ADR 0033)
     }
   | { type: 'error'; message: string }
 
@@ -181,14 +211,15 @@ export class SseParser {
 /** POST /ask and yield events as they arrive. EventSource can't POST, so we use fetch. */
 export async function* ask(
   question: string,
-  documentId: number | null,
+  conversationId: number,
   mode: RetrievalMode,
   signal?: AbortSignal,
 ): AsyncGenerator<AskEvent> {
+  // Inside a chat, the API decides the scope (the chat's documents) and keeps the history.
   const resp = await fetch('/api/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, document_id: documentId, mode }),
+    body: JSON.stringify({ question, conversation_id: conversationId, mode }),
     signal,
   })
   if (!resp.ok) throw new Error(await errorMessage(resp))
@@ -204,3 +235,71 @@ export async function* ask(
     }
   }
 }
+
+// ---- Conversations (P3.5) --------------------------------------------------
+
+export type Conversation = {
+  id: number
+  title: string
+  created_at: string
+  updated_at: string
+  document_ids: number[] // the only documents this chat searches
+  message_count: number
+}
+
+export type Message = {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  condensed_query: string | null // user messages: the standalone query that was searched
+  sources: Source[] | null // assistant messages: a snapshot of what was cited
+  created_at: string
+}
+
+export type ConversationDetail = Conversation & { messages: Message[] }
+
+async function json<T>(resp: Response): Promise<T> {
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as T
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
+
+export const listConversations = (signal?: AbortSignal) =>
+  fetch('/api/conversations', { signal }).then((r) => json<Conversation[]>(r))
+
+export const getConversation = (id: number, signal?: AbortSignal) =>
+  fetch(`/api/conversations/${id}`, { signal }).then((r) => json<ConversationDetail>(r))
+
+export const createConversation = (documentIds: number[]) =>
+  fetch('/api/conversations', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ document_ids: documentIds }),
+  }).then((r) => json<Conversation>(r))
+
+export const renameConversation = (id: number, title: string) =>
+  fetch(`/api/conversations/${id}`, {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ title }),
+  }).then((r) => json<Conversation>(r))
+
+export async function deleteConversation(id: number): Promise<void> {
+  const resp = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
+  if (!resp.ok && resp.status !== 404) throw new Error(await errorMessage(resp))
+}
+
+/** Give a chat more documents to search. */
+export const attachDocuments = (conversationId: number, documentIds: number[]) =>
+  fetch(`/api/conversations/${conversationId}/documents`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ document_ids: documentIds }),
+  }).then((r) => json<Conversation>(r))
+
+/** Stop a chat from searching a document. The document itself is kept. */
+export const detachDocument = (conversationId: number, documentId: number) =>
+  fetch(`/api/conversations/${conversationId}/documents/${documentId}`, {
+    method: 'DELETE',
+  }).then((r) => json<Conversation>(r))

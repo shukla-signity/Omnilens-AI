@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from pgvector import Vector
@@ -16,7 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from omnilens_api.embeddings import EMBEDDING_DIM, Embedder
 from omnilens_api.ingest.chunking import chunk_hierarchical
-from omnilens_api.ingest.layout import PdfParser
+from omnilens_api.ingest.incremental import (
+    changed_runs,
+    fingerprint_pages,
+    headings_after,
+    match_pages,
+    place_run,
+    sub_pdf,
+)
+from omnilens_api.ingest.layout import Block, PdfParser
 from omnilens_api.ingest.pdf import PdfError
 from omnilens_api.ingest.topics import topic_groups
 from omnilens_api.ingest.transcribe import MediaError, Transcriber
@@ -31,7 +40,9 @@ class PermanentIngestError(Exception):
     """This input will fail the same way every time, so the job must not be retried."""
 
 
-_EXTENSIONS = {"pdf": "pdf", "video": "mp4"}
+# The extension is for humans browsing the volume; decoders read the content, not the name.
+# (A WebM video is stored as .mp4 too: that keeps the paths of older uploads unchanged.)
+_EXTENSIONS = {"pdf": "pdf", "video": "mp4", "audio": "audio"}
 
 
 def original_path(uploads: Path, sha256: str, media_type: str = "pdf") -> Path:
@@ -81,6 +92,122 @@ async def _replace_parents(
     return ids
 
 
+@dataclass(frozen=True)
+class PageRow:
+    page_number: int
+    fingerprint: str
+    heading_after: str | None
+
+
+async def _previous_pages(conn: AsyncConnection, previous_id: int | None) -> list[PageRow]:
+    """The previous version's page fingerprints, or [] when there is nothing to reuse: no
+    previous version, it is not ready, or it was ingested before fingerprints existed."""
+    if previous_id is None:
+        return []
+    rows = await conn.execute(
+        text(
+            "SELECT p.page_number, p.fingerprint, p.heading_after FROM pages p "
+            "JOIN documents d ON d.id = p.document_id "
+            "WHERE p.document_id = :id AND d.status = 'ready' ORDER BY p.page_number"
+        ),
+        {"id": previous_id},
+    )
+    return [PageRow(r.page_number, r.fingerprint, r.heading_after) for r in rows]
+
+
+async def _copy_pages(
+    conn: AsyncConnection,
+    previous_id: int,
+    reused: list[tuple[int, int]],
+    parents: list[dict],
+    rows: list[dict],
+) -> None:
+    """Append copies of the previous version's parents and chunks for the reused pages,
+    renumbered to their new page. Vectors and figure descriptions are copied as they are:
+    that is the whole saving. Chunks and parents never cross a page (ADR 0029/0030)."""
+    new_pages_of: dict[int, list[int]] = {}
+    for new, old in reused:
+        new_pages_of.setdefault(old, []).append(new)  # an old page may be reused twice
+    old_pages = sorted(new_pages_of)
+    old_parents = (
+        await conn.execute(
+            text(
+                "SELECT id, page_number, content FROM parents "
+                "WHERE document_id = :id AND page_number = ANY(:pages) ORDER BY id"
+            ),
+            {"id": previous_id, "pages": old_pages},
+        )
+    ).all()
+    old_chunks = (
+        await conn.execute(
+            text(
+                "SELECT page_number, chunk_index, content, kind, bbox::text AS bbox, parent_id, "
+                "embedding::text AS embedding FROM chunks "
+                "WHERE document_id = :id AND page_number = ANY(:pages) ORDER BY chunk_index"
+            ),
+            {"id": previous_id, "pages": old_pages},
+        )
+    ).all()
+    for old in old_pages:
+        for new in new_pages_of[old]:
+            parent_ix: dict[int, int] = {}
+            for p in old_parents:
+                if p.page_number == old:
+                    parent_ix[p.id] = len(parents)
+                    parents.append({"page_number": new, "content": p.content})
+            for c in old_chunks:
+                if c.page_number == old:
+                    rows.append(
+                        {
+                            "page_number": new,
+                            "order": c.chunk_index,
+                            "content": c.content,
+                            "kind": c.kind,
+                            "bbox": c.bbox,
+                            "parent_ix": parent_ix.get(c.parent_id),
+                            "embedding": c.embedding,
+                        }
+                    )
+
+
+async def _replace_page_rows(
+    conn: AsyncConnection,
+    document_id: int,
+    fingerprints: list[str],
+    heading: dict[int, str | None],
+) -> None:
+    await conn.execute(text("DELETE FROM pages WHERE document_id = :id"), {"id": document_id})
+    if fingerprints:
+        await conn.execute(
+            text(
+                "INSERT INTO pages (document_id, page_number, fingerprint, heading_after) "
+                "VALUES (:d, :n, :f, :h)"
+            ),
+            [
+                {"d": document_id, "n": n, "f": fp, "h": heading.get(n)}
+                for n, fp in enumerate(fingerprints, start=1)
+            ],
+        )
+
+
+async def promote_version(conn: AsyncConnection, document_id: int, previous_id: int | None) -> None:
+    """Move every chat from the previous version to this one (ADR 0035). Called in the same
+    transaction that marks this version ready, so a chat never has a moment with neither."""
+    if previous_id is None:
+        return
+    await conn.execute(
+        text(
+            "INSERT INTO conversation_documents (conversation_id, document_id) "
+            "SELECT conversation_id, :new FROM conversation_documents WHERE document_id = :old "
+            "ON CONFLICT DO NOTHING"
+        ),
+        {"new": document_id, "old": previous_id},
+    )
+    await conn.execute(
+        text("DELETE FROM conversation_documents WHERE document_id = :old"), {"old": previous_id}
+    )
+
+
 async def ingest_pdf(
     conn: AsyncConnection,
     embedder: Embedder,
@@ -98,7 +225,9 @@ async def ingest_pdf(
     Returns timings in ms. Raises PermanentIngestError when retrying cannot help.
     """
     doc = (
-        await conn.execute(text("SELECT sha256 FROM documents WHERE id = :id"), {"id": document_id})
+        await conn.execute(
+            text("SELECT sha256, version_of FROM documents WHERE id = :id"), {"id": document_id}
+        )
     ).first()
     if doc is None:
         raise PermanentIngestError(f"document {document_id} no longer exists")
@@ -110,44 +239,88 @@ async def ingest_pdf(
     except FileNotFoundError as exc:
         raise PermanentIngestError("original file is missing from the uploads volume") from exc
 
+    # 1. Fingerprint every page (cheap: pypdf text) and match against the previous version.
+    #    A first version has nothing to match, so every page is "changed" (ADR 0036).
     t = time.perf_counter()
     try:
-        # CPU-bound work goes to a thread so the worker's event loop stays responsive.
-        parsed = await asyncio.to_thread(parser.parse, data)
+        fingerprints = await asyncio.to_thread(fingerprint_pages, data)
+    except PdfError as exc:
+        raise PermanentIngestError(str(exc)) from exc
+    previous = await _previous_pages(conn, doc.version_of)
+    mapping = match_pages(fingerprints, [p.fingerprint for p in previous])
+    old_heading = {p.page_number: p.heading_after for p in previous}
+    runs = changed_runs(mapping)
+    page_numbers = list(range(1, len(fingerprints) + 1))
+    fingerprint_ms = _ms(t)
+
+    # 2. Parse ONLY the changed pages. Nothing reused = parse the file as it is (no sub-PDF).
+    t = time.perf_counter()
+    blocks: list[Block] = []
+    page_heading: dict[int, str | None] = {}
+    try:
+        if runs == [page_numbers]:
+            parsed = await asyncio.to_thread(parser.parse, data)
+            blocks = parsed.blocks
+            page_heading = headings_after(blocks, page_numbers, None)
+        else:
+            for run in runs:
+                before = run[0] - 1  # always a reused page (or none): runs are maximal
+                seed = old_heading.get(mapping[before - 1]) if before >= 1 else None
+                sub = await asyncio.to_thread(sub_pdf, data, run)
+                parsed = await asyncio.to_thread(parser.parse, sub)
+                run_blocks = place_run(parsed.blocks, run, seed)
+                blocks += run_blocks
+                page_heading |= headings_after(run_blocks, run, seed)
     except PdfError as exc:
         raise PermanentIngestError(str(exc)) from exc
     extract_ms = _ms(t)
+    for number, old in enumerate(mapping, start=1):
+        if old is not None:
+            page_heading[number] = old_heading[old]
 
     # Figures and scanned pages arrive as images: the vision model turns them into text.
+    # Only changed pages get here, so unchanged figures cost no vision call.
     t = time.perf_counter()
-    blocks, vision = await describe_blocks(parsed.blocks, llm, max_vlm_calls)
+    blocks, vision = await describe_blocks(blocks, llm, max_vlm_calls)
     vision_ms = _ms(t)
     hierarchy = chunk_hierarchical(blocks)
-    chunks = hierarchy.chunks
-    if not chunks:
-        hint = "" if llm else " (no vision model configured: set GEMINI_API_KEY to read scans)"
-        raise PermanentIngestError(f"No extractable text in this PDF{hint}")
 
     t = time.perf_counter()
-    vectors = await asyncio.to_thread(embedder.embed_passages, [c.content for c in chunks])
+    vectors = await asyncio.to_thread(
+        embedder.embed_passages, [c.content for c in hierarchy.chunks]
+    )
     embed_ms = _ms(t)
-    if len(vectors) != len(chunks) or any(len(v) != EMBEDDING_DIM for v in vectors):
+    if len(vectors) != len(hierarchy.chunks) or any(len(v) != EMBEDDING_DIM for v in vectors):
         raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
+
+    # 3. One list of parents and chunks: freshly parsed ones, plus copies of the reused pages.
+    parents = [{"page_number": p.page_number, "content": p.content} for p in hierarchy.parents]
+    rows: list[dict] = [
+        {
+            "page_number": c.page_number,
+            "order": c.chunk_index,
+            "content": c.content,
+            "kind": c.kind,
+            "bbox": json.dumps(dict(zip("ltrb", c.bbox, strict=True))) if c.bbox else None,
+            "parent_ix": c.parent_ix,
+            "embedding": Vector(v).to_text(),
+        }
+        for c, v in zip(hierarchy.chunks, vectors, strict=True)
+    ]
+    reused = [(new, old) for new, old in enumerate(mapping, start=1) if old is not None]
+    if reused:
+        await _copy_pages(conn, doc.version_of, reused, parents, rows)
+    if not rows:
+        hint = "" if llm else " (no vision model configured: set GEMINI_API_KEY to read scans)"
+        raise PermanentIngestError(f"No extractable text in this PDF{hint}")
+    # chunk_index = reading order across the whole document: by page, then within the page.
+    rows.sort(key=lambda r: (r["page_number"], r["order"]))
 
     t = time.perf_counter()
     parent_ids = await _replace_parents(
         conn,
         document_id,
-        [
-            {
-                "page_number": p.page_number,
-                "content": p.content,
-                "start_s": None,
-                "end_s": None,
-                "segments": None,
-            }
-            for p in hierarchy.parents
-        ],
+        [{**p, "start_s": None, "end_s": None, "segments": None} for p in parents],
     )
     await conn.execute(
         text(
@@ -161,36 +334,45 @@ async def ingest_pdf(
         [
             {
                 "document_id": document_id,
-                "page_number": c.page_number,
-                "chunk_index": c.chunk_index,
-                "content": c.content,
-                "kind": c.kind,
-                "bbox": json.dumps(dict(zip("ltrb", c.bbox, strict=True))) if c.bbox else None,
-                "parent_id": parent_ids[c.parent_ix] if c.parent_ix is not None else None,
-                "embedding": Vector(v).to_text(),
+                "page_number": r["page_number"],
+                "chunk_index": i,
+                "content": r["content"],
+                "kind": r["kind"],
+                "bbox": r["bbox"],
+                "parent_id": parent_ids[r["parent_ix"]] if r["parent_ix"] is not None else None,
+                "embedding": r["embedding"],
             }
-            for c, v in zip(chunks, vectors, strict=True)
+            for i, r in enumerate(rows)
         ],
     )
+    await _replace_page_rows(conn, document_id, fingerprints, page_heading)
     await conn.execute(
         text(
             "UPDATE documents SET page_count = :pages, status = 'ready', error = NULL"
             " WHERE id = :id"
         ),
-        {"id": document_id, "pages": parsed.page_count},
+        {"id": document_id, "pages": len(fingerprints)},
     )
-    await conn.commit()  # chunks and 'ready' become visible together, or not at all
-    timings = {"extract": extract_ms, "vision": vision_ms, "embed": embed_ms, "store": _ms(t)}
+    await promote_version(conn, document_id, doc.version_of)
+    await conn.commit()  # chunks, 'ready' and the chat switch become visible together
+    timings = {
+        "fingerprint": fingerprint_ms,
+        "extract": extract_ms,
+        "vision": vision_ms,
+        "embed": embed_ms,
+        "store": _ms(t),
+    }
     log.info(
-        "ingested document=%s pages=%s chunks=%s tables=%s figures=%s scans=%s "
-        "pages_without_text=%s vision=%s timings_ms=%s",
+        "ingested document=%s pages=%s parsed_pages=%s reused_pages=%s chunks=%s tables=%s "
+        "figures=%s scans=%s vision=%s timings_ms=%s",
         document_id,
-        parsed.page_count,
-        len(chunks),
-        sum(1 for c in chunks if c.kind == "table"),
-        sum(1 for c in chunks if c.kind == "figure"),
-        sum(1 for c in chunks if c.kind == "scan"),
-        parsed.page_count - len({c.page_number for c in chunks}),
+        len(fingerprints),
+        len(fingerprints) - len(reused),
+        len(reused),
+        len(rows),
+        sum(1 for r in rows if r["kind"] == "table"),
+        sum(1 for r in rows if r["kind"] == "figure"),
+        sum(1 for r in rows if r["kind"] == "scan"),
         vision,
         timings,
     )
@@ -210,13 +392,16 @@ async def ingest_video(
     thread; the job lease (worker.LEASE_TIMEOUT_S) must be longer than the longest video.
     """
     doc = (
-        await conn.execute(text("SELECT sha256 FROM documents WHERE id = :id"), {"id": document_id})
+        await conn.execute(
+            text("SELECT sha256, media_type, version_of FROM documents WHERE id = :id"),
+            {"id": document_id},
+        )
     ).first()
     if doc is None:
         raise PermanentIngestError(f"document {document_id} no longer exists")
     await set_status(conn, document_id, "processing")
 
-    path = original_path(uploads, doc.sha256, "video")
+    path = original_path(uploads, doc.sha256, doc.media_type)  # video or audio
     if not path.is_file():
         raise PermanentIngestError("original file is missing from the uploads volume")
 
@@ -295,6 +480,8 @@ async def ingest_video(
         text("UPDATE documents SET duration_s = :d, status = 'ready', error = NULL WHERE id = :id"),
         {"id": document_id, "d": transcript.duration_s},
     )
+    # A new version of a recording: chats move to it now (no page reuse for media, ADR 0036).
+    await promote_version(conn, document_id, doc.version_of)
     await conn.commit()  # chunks and 'ready' become visible together, or not at all
     timings = {"transcribe": transcribe_ms, "topics": topic_ms, "embed": embed_ms, "store": _ms(t)}
     log.info(

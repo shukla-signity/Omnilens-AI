@@ -35,6 +35,8 @@ services:
       # From .env. Empty means "no LLM": the API starts anyway and /ask answers 503.
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
+      # Recent turns the LLM sees verbatim; older ones live in the rolling summary (ADR 0032).
+      MEMORY_WINDOW_TURNS: ${MEMORY_WINDOW_TURNS:-4}
     volumes:
       # The embedding model (~65 MB) downloads on first start; keeping it in a volume
       # means rebuilding or recreating the container does not download it again.

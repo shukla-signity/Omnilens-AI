@@ -1,10 +1,24 @@
-import { lazy, Suspense, useState } from 'react'
-import { chunkAt, isPdfSource, type PdfSource, type RetrievalMode, type Source } from './api'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import {
+  attachDocuments,
+  chunkAt,
+  createConversation,
+  detachDocument,
+  type Conversation,
+  errorText,
+  isPdfSource,
+  type PdfSource,
+  type RetrievalMode,
+  type Source,
+} from './api'
 import { Chat } from './components/Chat'
+import { ChatList } from './components/ChatList'
 import { MenuIcon } from './components/Icons'
 import { Sidebar } from './components/Sidebar'
-import { useAsk } from './hooks/useAsk'
+import { useConversations } from './hooks/useConversations'
 import { useDocuments } from './hooks/useDocuments'
+import { chatPath, navigate, useRoute } from './hooks/useRoute'
+import { useThread } from './hooks/useThread'
 import { VideoPlayer } from './VideoPlayer'
 
 // pdf.js is large (~0.6 MB of JS plus its worker). Loading it lazily keeps it out of the
@@ -17,14 +31,63 @@ type Viewing =
   | { kind: 'video'; source: Source; at: number; nonce: number }
 
 function App() {
-  const { docs, loadError, uploading, notice, dismissNotice, upload, reprocess } = useDocuments()
-  const { answer, submit, streaming } = useAsk()
-  const [scope, setScope] = useState<number | null>(null) // null = all documents
+  const {
+    docs,
+    loadError,
+    uploading,
+    notice,
+    dismissNotice,
+    upload,
+    reprocess,
+    remove,
+    uploadNewVersion,
+  } = useDocuments()
+  const route = useRoute()
+  const chatId = route.name === 'chat' ? route.id : null
+  const thread = useThread(chatId)
+  const chats = useConversations()
+  const { answers, submit, streaming } = thread
+  // Before a chat exists: which document(s) the new chat will get. null = all ready ones.
+  const [scope, setScope] = useState<number | null>(null)
+  const [startError, setStartError] = useState<string | null>(null)
   const [mode, setMode] = useState<RetrievalMode>('dense')
   const [viewing, setViewing] = useState<Viewing | null>(null)
   const [docsOpen, setDocsOpen] = useState(false) // the sidebar drawer, on narrow screens only
 
-  const scopeDoc = docs.find((d) => d.id === scope) ?? null
+  // The documents the next question searches. Inside a chat: the chat's own set (the API
+  // enforces it; this is only the label). Before a chat: what the new chat will be given.
+  const scopeDocs =
+    chatId !== null
+      ? docs.filter((d) => thread.chat?.document_ids.includes(d.id))
+      : scope === null
+        ? null
+        : docs.filter((d) => d.id === scope)
+
+  // Leaving or switching chats closes the side panel: its source belonged to the old chat.
+  // (Reset while rendering, not in an effect: see useThread.)
+  const [shownChat, setShownChat] = useState(chatId)
+  if (shownChat !== chatId) {
+    setShownChat(chatId)
+    setViewing(null)
+    setStartError(null)
+  }
+
+  // A new version becoming ready moves chats to it on the server (ADR 0035). When that
+  // happens, re-read the open chat so its "Searching in" chips show the new version.
+  const readyVersions = docs
+    .filter((d) => d.status === 'ready' && d.version_of !== null)
+    .map((d) => d.id)
+    .join(',')
+  const refreshOpenChat = thread.refreshChat
+  useEffect(() => {
+    if (chatId !== null && readyVersions) void refreshOpenChat(chatId)
+  }, [chatId, readyVersions, refreshOpenChat])
+
+  // When a stream finishes, the chat list's order and titles may have changed.
+  const refreshChats = chats.refresh
+  useEffect(() => {
+    if (!streaming) void refreshChats()
+  }, [streaming, refreshChats])
 
   // A PDF source opens the page viewer at its region.
   function openPage(s: Source) {
@@ -42,15 +105,71 @@ function App() {
     }))
   }
 
-  // A time chip in the answer: play the retrieved chunk that contains that second.
-  function seekTime(seconds: number) {
-    const source = chunkAt(answer?.sources ?? [], seconds)
+  // A time chip in an answer: play that turn's retrieved chunk that contains that second.
+  function seekTime(seconds: number, sources: Source[]) {
+    const source = chunkAt(sources, seconds)
     if (source) seek(source, seconds)
   }
 
-  function onAsk(question: string) {
+  async function onAsk(question: string) {
     setViewing(null)
-    void submit(question, scope, mode)
+    if (chatId !== null) {
+      void submit(chatId, question, mode)
+      return
+    }
+    // The first question creates the chat. Its documents are fixed now: the selected one, or
+    // every ready document. (Step 6 adds attaching more later.)
+    const ids = scope !== null ? [scope] : docs.filter((d) => d.status === 'ready').map((d) => d.id)
+    try {
+      const created = await createConversation(ids)
+      thread.setChat({ ...created, messages: [] })
+      navigate(chatPath(created.id))
+      void submit(created.id, question, mode, true)
+    } catch (err) {
+      setStartError(errorText(err))
+    }
+  }
+
+  // Inside a chat: change its document set. The API answers with the updated chat.
+  function applyChat(updated: Conversation) {
+    thread.setChat((c) => (c && c.id === updated.id ? { ...c, ...updated } : c))
+  }
+
+  async function changeDocs(change: () => Promise<Conversation>) {
+    try {
+      applyChat(await change())
+    } catch (err) {
+      setStartError(errorText(err))
+    }
+  }
+
+  // Upload: inside a chat the file joins it at once; otherwise it is just added to the library.
+  async function onUpload(file: File) {
+    const doc = await upload(file, chatId ?? undefined)
+    if (doc && chatId !== null) {
+      thread.setChat((c) =>
+        c && c.id === chatId && !c.document_ids.includes(doc.id)
+          ? { ...c, document_ids: [...c.document_ids, doc.id] }
+          : c,
+      )
+    }
+  }
+
+  // Deleting a document also unlinks it from every chat (the API cascades). Mirror that here
+  // so the open chat's chips and the side panel don't point at something that is gone.
+  async function onDeleteDoc(id: number) {
+    if (!(await remove(id))) return
+    thread.setChat((c) =>
+      c ? { ...c, document_ids: c.document_ids.filter((d) => d !== id) } : c,
+    )
+    setViewing((v) => (v?.source.document_id === id ? null : v))
+    if (scope === id) setScope(null)
+  }
+
+  function goHome(selected: number | null = null) {
+    setScope(selected)
+    navigate('/')
+    setDocsOpen(false)
   }
 
   return (
@@ -64,7 +183,7 @@ function App() {
         />
       )}
       <aside
-        aria-label="Documents"
+        aria-label="Chats and documents"
         className={`fixed inset-y-0 left-0 z-50 w-72 shrink-0 border-r border-zinc-200 bg-white transition-transform md:static md:z-auto md:translate-x-0 dark:border-zinc-800 dark:bg-zinc-950 ${
           docsOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -75,12 +194,28 @@ function App() {
           uploading={uploading}
           notice={notice}
           scope={scope}
-          onScope={(id) => {
-            setScope(id)
-            setDocsOpen(false)
-          }}
-          onUpload={(file) => void upload(file)}
+          inChat={chatId !== null}
+          onScope={(id) => goHome(id)}
+          chatList={
+            <ChatList
+              chats={chats.chats}
+              activeId={chatId}
+              error={chats.error}
+              onNew={() => goHome()}
+              onOpen={(id) => {
+                navigate(chatPath(id))
+                setDocsOpen(false)
+              }}
+              onDelete={(id) => {
+                void chats.remove(id)
+                if (id === chatId) navigate('/', { replace: true })
+              }}
+            />
+          }
+          onUpload={(file) => void onUpload(file)}
           onReprocess={(id) => void reprocess(id)}
+          onDelete={(id) => void onDeleteDoc(id)}
+          onNewVersion={(id, file) => void uploadNewVersion(id, file)}
           onDismissNotice={dismissNotice}
         />
       </aside>
@@ -90,24 +225,34 @@ function App() {
         <header className="flex items-center gap-3 border-b border-zinc-200 px-4 py-2 md:hidden dark:border-zinc-800">
           <button
             type="button"
-            aria-label="Open documents"
+            aria-label="Open chats and documents"
             onClick={() => setDocsOpen(true)}
             className="flex size-9 cursor-pointer items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-900"
           >
             <MenuIcon className="size-5" />
           </button>
-          <span className="font-semibold">OmniLens AI</span>
+          <span className="min-w-0 truncate font-semibold">
+            {thread.chat?.title ?? 'OmniLens AI'}
+          </span>
         </header>
         <div className="min-h-0 flex-1">
           <Chat
-            answer={answer}
+            answers={answers}
             streaming={streaming}
-            scopeDoc={scopeDoc}
+            loading={thread.loading}
+            loadError={thread.loadError ?? startError}
+            scopeDocs={scopeDocs}
+            inChat={chatId !== null}
+            allDocs={docs}
+            uploading={uploading}
+            onAttach={(id) => chatId !== null && void changeDocs(() => attachDocuments(chatId, [id]))}
+            onDetach={(id) => chatId !== null && void changeDocs(() => detachDocument(chatId, id))}
+            onUpload={(file) => void onUpload(file)}
             hasReadyDocs={docs.some((d) => d.status === 'ready')}
             activeChunkId={viewing?.source.chunk_id ?? null}
             mode={mode}
             onModeChange={setMode}
-            onAsk={onAsk}
+            onAsk={(q) => void onAsk(q)}
             onClearScope={() => setScope(null)}
             onOpenPage={openPage}
             onSeek={seek}
@@ -134,6 +279,7 @@ function App() {
               source={viewing.source}
               at={viewing.at}
               nonce={viewing.nonce}
+              audio={docs.find((d) => d.id === viewing.source.document_id)?.media_type === 'audio'}
               onClose={() => setViewing(null)}
             />
           )}

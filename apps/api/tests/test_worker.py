@@ -166,7 +166,9 @@ class FakeLayoutParser:
 
 
 def test_layout_parser_output_is_stored_with_kind_and_bbox(db, uploads):
-    doc_id = make_doc(db, uploads, make_pdf([TEXT]))
+    # Two real pages: the page count now comes from the file itself (fingerprints), not the
+    # parser, and the fake parser's blocks sit on pages 1 and 2.
+    doc_id = make_doc(db, uploads, make_pdf([TEXT, "Shipping takes five days."]))
     run_worker(uploads, parser=FakeLayoutParser())
 
     assert doc_row(db, doc_id) == ("ready", None, 2)

@@ -31,8 +31,17 @@ type Viewing =
   | { kind: 'video'; source: Source; at: number; nonce: number }
 
 function App() {
-  const { docs, loadError, uploading, notice, dismissNotice, upload, reprocess, remove } =
-    useDocuments()
+  const {
+    docs,
+    loadError,
+    uploading,
+    notice,
+    dismissNotice,
+    upload,
+    reprocess,
+    remove,
+    uploadNewVersion,
+  } = useDocuments()
   const route = useRoute()
   const chatId = route.name === 'chat' ? route.id : null
   const thread = useThread(chatId)
@@ -62,6 +71,17 @@ function App() {
     setViewing(null)
     setStartError(null)
   }
+
+  // A new version becoming ready moves chats to it on the server (ADR 0035). When that
+  // happens, re-read the open chat so its "Searching in" chips show the new version.
+  const readyVersions = docs
+    .filter((d) => d.status === 'ready' && d.version_of !== null)
+    .map((d) => d.id)
+    .join(',')
+  const refreshOpenChat = thread.refreshChat
+  useEffect(() => {
+    if (chatId !== null && readyVersions) void refreshOpenChat(chatId)
+  }, [chatId, readyVersions, refreshOpenChat])
 
   // When a stream finishes, the chat list's order and titles may have changed.
   const refreshChats = chats.refresh
@@ -195,6 +215,7 @@ function App() {
           onUpload={(file) => void onUpload(file)}
           onReprocess={(id) => void reprocess(id)}
           onDelete={(id) => void onDeleteDoc(id)}
+          onNewVersion={(id, file) => void uploadNewVersion(id, file)}
           onDismissNotice={dismissNotice}
         />
       </aside>

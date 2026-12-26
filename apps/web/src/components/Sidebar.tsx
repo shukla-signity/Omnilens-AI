@@ -21,6 +21,7 @@ type Props = {
   onUpload: (file: File) => void
   onReprocess: (id: number) => void
   onDelete: (id: number) => void
+  onNewVersion: (id: number, file: File) => void
   onDismissNotice: () => void
   chatList: ReactNode // the chat list, rendered under the logo
   inChat: boolean // a chat is open: picking a document starts a new chat with it
@@ -53,6 +54,7 @@ export function Sidebar({
   onUpload,
   onReprocess,
   onDelete,
+  onNewVersion,
   onDismissNotice,
   chatList,
   inChat,
@@ -164,7 +166,7 @@ export function Sidebar({
         {docs.length === 0 && !loadError && (
           <li className="px-3 py-2 text-sm text-zinc-400">No documents yet.</li>
         )}
-        {docs.map((d) => {
+        {docs.filter((d) => !d.superseded).map((d) => {
           const status = STATUS[d.status]
           const selected = !inChat && scope === d.id
           const Icon =
@@ -195,6 +197,14 @@ export function Sidebar({
                     <span className={`rounded-full px-1.5 py-px font-medium ${status.badge}`}>
                       {status.label}
                     </span>
+                    {d.version > 1 && (
+                      <span
+                        className="rounded-full bg-zinc-100 px-1.5 py-px font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        title="Older versions are kept so old citations still open"
+                      >
+                        v{d.version}
+                      </span>
+                    )}
                     {d.status === 'ready' && (
                       <span>
                         {meta} · {d.chunk_count} chunks
@@ -218,6 +228,25 @@ export function Sidebar({
                     >
                       <RefreshIcon className="size-4" />
                     </button>
+                  )}
+                  {d.status === 'ready' && (
+                    <label
+                      title="Upload a new version (only changed pages are processed)"
+                      className="cursor-pointer rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    >
+                      <UploadIcon className="size-4" />
+                      <span className="sr-only">Upload a new version of {d.filename}</span>
+                      <input
+                        type="file"
+                        accept={ACCEPT}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          if (file) onNewVersion(d.id, file)
+                          e.target.value = ''
+                        }}
+                      />
+                    </label>
                   )}
                   <button
                     type="button"

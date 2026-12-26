@@ -7,6 +7,7 @@ import {
   uploadDocument,
   type DocumentInfo,
   type UploadResult,
+  uploadVersion,
 } from '../api'
 
 export type Notice = { tone: 'ok' | 'error'; text: string }
@@ -83,6 +84,27 @@ export function useDocuments() {
     [refresh],
   )
 
+  /** Upload a new version of document `id`. */
+  const uploadNewVersion = useCallback(
+    async (id: number, file: File) => {
+      setUploading(true)
+      setNotice(null)
+      try {
+        const r = await uploadVersion(id, file)
+        setNotice({
+          tone: 'ok',
+          text: `${r.filename} uploaded as version ${r.version}. Only changed pages are processed; chats switch to it when it is ready.`,
+        })
+        await refresh()
+      } catch (err) {
+        setNotice({ tone: 'error', text: `New version failed: ${errorText(err)}` })
+      } finally {
+        setUploading(false)
+      }
+    },
+    [refresh],
+  )
+
   /** Delete a document. Returns true when it is gone. */
   const remove = useCallback(
     async (id: number): Promise<boolean> => {
@@ -111,5 +133,6 @@ export function useDocuments() {
     upload,
     reprocess,
     remove,
+    uploadNewVersion,
   }
 }

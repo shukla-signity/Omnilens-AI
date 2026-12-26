@@ -33,6 +33,9 @@ class DocumentOut(BaseModel):
     page_count: int | None  # PDFs only; unknown until the worker has read the file
     duration_s: float | None  # videos only; known once transcribed
     chunk_count: int
+    version: int  # 1, 2, 3... (ADR 0035)
+    version_of: int | None  # the version this one replaces
+    superseded: bool  # a newer version exists: the library hides it, citations still open it
 
 
 class TranscriptLine(BaseModel):
@@ -48,8 +51,9 @@ class UploadOut(DocumentOut):
 _SELECT = """
     SELECT d.id, d.filename, d.sha256, d.status, d.error, d.media_type, d.mime_type,
            d.page_count,
-           d.duration_s,
-           (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+           d.duration_s, d.version, d.version_of,
+           (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count,
+           EXISTS (SELECT 1 FROM documents n WHERE n.version_of = d.id) AS superseded
     FROM documents d
 """
 _FIND_BY_SHA = text(_SELECT + " WHERE d.sha256 = :sha256")
@@ -201,6 +205,70 @@ async def upload_document(
         return UploadOut(**row._mapping, already_uploaded=False)
     response.status_code = 200
     return UploadOut(**row._mapping, already_uploaded=True)
+
+
+@router.post("/{document_id}/versions", response_model=DocumentOut, status_code=202)
+async def upload_version(
+    document_id: int, file: UploadFile, request: Request, conn: Conn
+) -> DocumentOut:
+    """Upload a new version of a document (ADR 0035): an extended or corrected file.
+
+    The new version is queued like any upload. For a PDF the worker parses only the pages
+    that changed (ADR 0036). When it is ready, every chat moves from the old version to it.
+    """
+    prev = (
+        await conn.execute(
+            text(
+                "SELECT d.media_type, d.version, "
+                "EXISTS (SELECT 1 FROM documents n WHERE n.version_of = d.id) AS superseded "
+                "FROM documents d WHERE d.id = :id"
+            ),
+            {"id": document_id},
+        )
+    ).first()
+    if prev is None:
+        raise HTTPException(404, "No such document")
+    if prev.superseded:
+        raise HTTPException(409, "A newer version exists: upload to the newest one")
+    sha256, media_type, mime_type = await _receive(file, request)
+    same_kind = media_type == prev.media_type or {media_type, prev.media_type} <= {"video", "audio"}
+    if not same_kind:
+        # _receive already stored it; nothing will point at it, so don't keep an orphan.
+        in_use = await conn.execute(
+            text("SELECT 1 FROM documents WHERE sha256 = :s"), {"s": sha256}
+        )
+        if in_use.first() is None:
+            original_path(request.app.state.uploads_dir, sha256, media_type).unlink(missing_ok=True)
+        raise HTTPException(
+            415, f"A new version of a {prev.media_type} must be a {prev.media_type}"
+        )
+    doc_id = (
+        await conn.execute(
+            text(
+                """
+                INSERT INTO documents (filename, sha256, media_type, mime_type, version_of, version)
+                VALUES (:filename, :sha256, :media_type, :mime_type, :prev, :version)
+                ON CONFLICT (sha256) DO NOTHING RETURNING id
+                """
+            ),
+            {
+                "filename": _safe_filename(file.filename),
+                "sha256": sha256,
+                "media_type": media_type,
+                "mime_type": mime_type,
+                "prev": document_id,
+                "version": prev.version + 1,
+            },
+        )
+    ).scalar_one_or_none()
+    if doc_id is None:
+        await conn.rollback()
+        raise HTTPException(409, "This exact file is already uploaded")
+    kind = "ingest_pdf" if media_type == "pdf" else "ingest_video"
+    await jobs.enqueue(conn, kind, {"document_id": doc_id})
+    await conn.commit()
+    row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
+    return DocumentOut(**row._mapping)
 
 
 @router.get("", response_model=list[DocumentOut])

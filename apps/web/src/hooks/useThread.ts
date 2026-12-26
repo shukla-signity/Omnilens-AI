@@ -194,6 +194,16 @@ export function useThread(conversationId: number | null) {
     [],
   )
 
+  /** Re-read the chat's details (title, documents) without touching the turns on screen. */
+  const refreshChat = useCallback(async (id: number) => {
+    try {
+      const detail = await getConversation(id)
+      setChat((c) => (c && c.id === id ? { ...c, ...detail, messages: c.messages } : c))
+    } catch {
+      // Not worth an error banner: the next load shows the truth.
+    }
+  }, [])
+
   const streaming = answers.some((a) => a.status === 'streaming')
-  return { chat, setChat, answers, loading, loadError, submit, streaming, reload: load }
+  return { chat, setChat, answers, loading, loadError, submit, streaming, reload: load, refreshChat }
 }

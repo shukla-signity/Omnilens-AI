@@ -27,6 +27,9 @@ export type DocumentInfo = {
   page_count: number | null // PDFs only; unknown until the worker has read the file
   duration_s: number | null // videos only; known once transcribed
   chunk_count: number
+  version: number // 1, 2, 3... (ADR 0035)
+  version_of: number | null // the version this one replaces
+  superseded: boolean // a newer version exists: hidden in the library, citations still open it
 }
 
 // Upload answers 202 at once: the worker does the slow part (ADR 0021).
@@ -56,6 +59,15 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[
 /** Run ingestion again on a stored file (e.g. a video processed before sentence times existed). */
 export async function reprocessDocument(id: number): Promise<DocumentInfo> {
   const resp = await fetch(`/api/documents/${id}/reprocess`, { method: 'POST' })
+  if (!resp.ok) throw new Error(await errorMessage(resp))
+  return (await resp.json()) as DocumentInfo
+}
+
+/** Upload a new version of a document (ADR 0035). For a PDF only changed pages are parsed. */
+export async function uploadVersion(id: number, file: File): Promise<DocumentInfo> {
+  const form = new FormData()
+  form.append('file', file)
+  const resp = await fetch(`/api/documents/${id}/versions`, { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo
 }

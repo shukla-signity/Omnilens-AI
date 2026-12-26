@@ -34,7 +34,7 @@ export function ScopeBar({
   const [open, setOpen] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
   const inScope = new Set((scopeDocs ?? []).map((d) => d.id))
-  const addable = allDocs.filter((d) => d.status === 'ready' && !inScope.has(d.id))
+  const addable = allDocs.filter((d) => d.status === 'ready' && !d.superseded && !inScope.has(d.id))
 
   // Close the menu on a click outside it or on Escape.
   useEffect(() => {

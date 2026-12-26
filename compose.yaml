@@ -1,0 +1,113 @@
+# Local dev stack. Run from the repo root:  docker compose up -d
+# Values like ${POSTGRES_USER} come from .env (copy it from .env.example).
+name: omnilens
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18   # ADR 0005
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    ports:
+      # host:container. Bound to 127.0.0.1 so only this laptop can connect.
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/...,
+      # so the volume is mounted at the parent folder.
+      - pgdata:/var/lib/postgresql
+      # SQL files here run once, the first time the volume is empty.
+      - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # $$ escapes $ so the variable is read inside the container.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  api:
+    build: ./apps/api           # uses apps/api/Dockerfile
+    environment:
+      # Inside the Compose network the database is reachable by its service name `db`, on 5432.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # From .env. Empty means "no LLM": the API starts anyway and /ask answers 503.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      # Recent turns the LLM sees verbatim; older ones live in the rolling summary (ADR 0032).
+      MEMORY_WINDOW_TURNS: ${MEMORY_WINDOW_TURNS:-4}
+    volumes:
+      # The embedding model (~65 MB) downloads on first start; keeping it in a volume
+      # means rebuilding or recreating the container does not download it again.
+      - models:/models
+      # Original uploaded PDFs, named by sha256.
+      - uploads:/uploads
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy   # wait for pg_isready, not just "container started"
+    healthcheck:
+      # The slim image has no curl, so use Python's standard library.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      # First start downloads the embedding model (~15 s on a good connection) before
+      # the API answers, so allow more time before failed checks count.
+      start_period: 90s
+    restart: unless-stopped
+
+  worker:
+    # Runs jobs from the `jobs` table (ADR 0021). Same Dockerfile as `api`, but the `worker`
+    # target: it also installs Docling and CPU PyTorch (ADR 0022), which the API does not need.
+    build:
+      context: ./apps/api
+      target: worker
+    environment:
+      PDF_PARSER: ${PDF_PARSER:-docling}   # `pypdf` = the light P1 baseline
+      # Vision model for figures and scanned pages (ADR 0023). Empty key = those are skipped.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      MAX_VLM_CALLS: ${MAX_VLM_CALLS:-20}   # per document: protects the free-tier quota
+      # Whisper model size for video transcripts (ADR 0024): tiny | base | small | medium.
+      # Downloaded once into the `models` volume (small is ~480 MB).
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    volumes:
+      - models:/models      # same embedding-model cache as the API
+      - uploads:/uploads    # reads the PDFs the API saved
+    depends_on:
+      api:
+        # The API runs `alembic upgrade head` on start; wait for it so the jobs table exists.
+        condition: service_healthy
+    healthcheck:
+      # No HTTP port. The worker is healthy if it can still reach the database.
+      test: ["CMD", "python", "-c", "import os,psycopg; psycopg.connect(os.environ['DATABASE_URL'].replace('+psycopg','')).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 60s   # SIGTERM lets the current job finish; kill only after 60 s
+    restart: unless-stopped
+
+  web:
+    build: ./apps/web           # Node build stage + nginx (ADR 0009)
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      # Alpine's busybox wget is available in the nginx image.
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  models:
+  uploads:

@@ -69,4 +69,33 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - Planned (created in Phase 0 after decisions): `apps/api`, `apps/web`, `infra/`, `evals/`, `notebooks/`
 
 ## Conventions
-_Filled in as ADRs are approved. Nothing decided yet._
+- **Git flow:** branch `phase-N/<slug>` from `develop`; PR into `develop`; `develop` reaches `main` by its own PR.
+- **API:** FastAPI (ADR 0001).
+- **Web:** Vite + React + TypeScript single-page app; all logic stays in the API (ADR 0002). Styling is Tailwind CSS v4 utility classes in the JSX (ADR 0026): no hand-written CSS beyond `@theme` tokens in `src/index.css`, no component or icon library.
+- **Python:** uv for Python version, venv, dependencies and `uv.lock` (ADR 0003).
+- **CI:** GitHub Actions (ADR 0004).
+- **Database:** Postgres 18 + pgvector via `pgvector/pgvector:0.8.7-pg18` (ADR 0005); host port 5434.
+- **DB access:** SQLAlchemy 2.0 async + psycopg 3 (ADR 0006).
+- **Tests:** pytest + FastAPI TestClient on httpx2 (ADR 0007).
+- **API server:** Uvicorn (ADR 0008); API on host port 8000.
+- **Web → API:** browser calls `/api/*`; Vite dev proxy (local) or nginx (Compose) strips `/api` and forwards to the API (ADR 0009). Web on host port 8080.
+- **Node:** npm, Node version in `.nvmrc` (ADR 0010).
+- **Lint/format:** Ruff for Python (ADR 0011), oxlint for web (ADR 0012); run via pre-commit hooks (ADR 0013) and in CI.
+- **Embeddings:** fastembed + `BAAI/bge-small-en-v1.5`, 384-dim, local (ADR 0014). Chunks use `passage_embed`, questions use `query_embed`.
+- **LLM:** Gemini Flash via `google-genai`, behind our `LLMProvider` interface (ADR 0015). Key and model name in `.env` only.
+- **PDF text:** pypdf (ADR 0016).
+- **Streaming:** SSE over `fetch` (ADR 0017); nginx `/api/ask` has buffering off.
+- **Migrations:** Alembic; API container runs `alembic upgrade head` on start (ADR 0018).
+- **Vectors:** `pgvector` Python package, HNSW index with cosine distance (ADR 0019).
+- **Uploads:** python-multipart (ADR 0020).
+- **Jobs:** hand-rolled Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED`; worker is the API image with another command (ADR 0021).
+- **PDF layout:** Docling for tables, figures, OCR and bboxes (ADR 0022); pypdf stays as fallback/baseline.
+- **Figures:** Gemini Flash vision via `LLMProvider` (ADR 0023).
+- **Speech-to-text:** faster-whisper `small`, local (ADR 0024).
+- **PDF viewer:** react-pdf with a bbox overlay (ADR 0025).
+- **Keyword search:** Postgres full-text, generated `tsv` column + GIN index; fused with dense results by RRF (ADR 0027). `/search` and `/ask` take `mode=dense|keyword|hybrid` (default `dense` until measured).
+- **Reranker:** `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder via fastembed behind a `Reranker` protocol; `mode=rerank` = top-20 hybrid candidates re-scored (ADR 0028).
+- **Chunking:** small children are searched, their larger parents are read by the LLM (`parents` table, `chunks.parent_id`, ADR 0029); PDF chunks carry their section path (ADR 0030); video parents are cut at topic changes (ADR 0031). `/search` and `/ask` take `expand=false` to see the children.
+- **Conversations:** memory = last `MEMORY_WINDOW_TURNS` turns verbatim + a rolling summary on the conversation (ADR 0032); follow-ups are condensed into a standalone query by Gemini Flash via `LLMProvider` before retrieval, skipped on the first turn, stored as `messages.condensed_query` (ADR 0033).
+- **Document versions:** `POST /documents/{id}/versions`; a version is a full document with `version_of` → the previous one; chats move to it when it turns ready; the library hides superseded versions (ADR 0035). PDF versions re-parse only changed pages, matched by page fingerprint (`pages` table), with the heading seeded across runs (ADR 0036). Audio (MP3/WAV/M4A) and WebM use the video pipeline; files are typed by their bytes, never their name.
+- **Tests never call real models or the LLM:** use `FakeEmbedder` / `FakeLLM` via dependency overrides.

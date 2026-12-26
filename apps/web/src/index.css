@@ -1,0 +1,9 @@
+@import 'tailwindcss';
+
+/* Tailwind v4 keeps its theme in CSS, not in a config file (ADR 0026). Everything else is
+   utility classes in the components. The accent colour is used as `bg-accent`, `text-accent`... */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --color-accent: oklch(0.55 0.2 275);
+  --color-accent-soft: oklch(0.95 0.04 275);
+}

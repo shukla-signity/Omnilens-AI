@@ -1,0 +1,120 @@
+# CI (ADR 0004): runs on every PR into develop/main and on pushes to them.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch: {}            # also allow a manual run from the Actions tab
+
+# A new push to the same branch/PR cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: the workflow token can only read the repo.
+permissions:
+  contents: read
+
+jobs:
+  # Same hooks as local commits (ADR 0013). CI is the real gate, since
+  # local hooks can be skipped with `git commit --no-verify`.
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2   # full tag: this action has no moving major tag (no `v10`)
+      - run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
+
+  api-tests:
+    runs-on: ubuntu-latest
+    # A throwaway Postgres + pgvector for this job, same image as Compose (ADR 0005).
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_USER: omnilens
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: omnilens
+        ports:
+          - 5432:5432
+        # Job steps start only once this healthcheck passes.
+        options: >-
+          --health-cmd "pg_isready -U omnilens -d omnilens"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://omnilens:ci-only-password@localhost:5432/omnilens
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2   # full tag: this action has no moving major tag (no `v10`)
+        with:
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+      # Service containers can't mount repo files, so run the same init SQL Compose uses.
+      - name: Enable pgvector
+        run: docker exec -i ${{ job.services.db.id }} psql -U omnilens -d omnilens < ../../infra/db/init/001-extensions.sql
+      - run: uv sync --frozen
+      - run: uv run pytest -v
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build          # includes the TypeScript type-check (tsc -b)
+
+  # The P0 checkpoint, automated: the whole stack starts and the web page
+  # reaches Postgres through nginx and the API.
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cp .env.example .env
+      - run: docker compose up -d --build --wait
+      - name: Web -> nginx -> API -> Postgres
+        run: curl -fsS http://localhost:8080/api/hello | tee /dev/stderr | grep -q '"pgvector":"0.8.7"'
+      # Alembic ran on API start (ADR 0018): the documents table exists and is empty.
+      - name: Migrations applied (GET /documents)
+        run: curl -fsS http://localhost:8080/api/documents | tee /dev/stderr | grep -qx '\[\]'
+      # No GEMINI_API_KEY in CI: /ask must answer a clear 503, not crash.
+      - name: /ask without an LLM key is a clean 503
+        run: |
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -X POST http://localhost:8080/api/ask \
+            -H 'content-type: application/json' -d '{"question":"hi"}')
+          test "$code" = 503
+      # P2 (ADR 0021): upload only saves the file and a job row, then answers 202 Accepted at once.
+      # The bytes just start with "%PDF-", which is all the type check (sniffing) looks at, so no
+      # real PDF, model or API key is needed. The worker will later fail this job; that is fine.
+      - name: Upload is queued (202), not processed inline
+        run: |
+          printf '%%PDF-1.4\nci smoke\n' > smoke.pdf
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@smoke.pdf;type=application/pdf' \
+            http://localhost:8080/api/documents)
+          test "$code" = 202
+      # The server reads the file's first bytes, never the client's Content-Type header.
+      - name: Upload of a non-PDF/non-MP4 is rejected (415)
+        run: |
+          echo 'just text' > note.txt
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@note.txt;type=application/pdf' \
+            http://localhost:8080/api/documents)
+          test "$code" = 415
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

@@ -61,6 +61,8 @@ What P2 added to `chunks`: `kind` (`text`, `table`, `figure`, `scan`, `video`), 
 
 All ports are bound to `127.0.0.1`.
 
+**Accounts (ADR 0037).** `users` and `sessions` tables; `documents` and `conversations` have a `user_id`. Every route except `/health`, `/hello` and `/auth/*` needs the session cookie, and every query filters by owner. New endpoints: `POST /auth/signup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`. nginx rate-limits signup and login.
+
 ## Components and why each one exists
 
 | Component | Phase | What it does | Why it exists |

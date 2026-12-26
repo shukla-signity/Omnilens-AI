@@ -37,6 +37,10 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       # Recent turns the LLM sees verbatim; older ones live in the rolling summary (ADR 0032).
       MEMORY_WINDOW_TURNS: ${MEMORY_WINDOW_TURNS:-4}
+      # Accounts (ADR 0037). No invite code = nobody can sign up.
+      SIGNUP_INVITE_CODE: ${SIGNUP_INVITE_CODE:-}
+      # 1 = send the login cookie over HTTPS only. Keep empty for http://localhost.
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
     volumes:
       # The embedding model (~65 MB) downloads on first start; keeping it in a volume
       # means rebuilding or recreating the container does not download it again.

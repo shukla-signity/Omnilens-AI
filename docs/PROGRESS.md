@@ -1,7 +1,14 @@
 # Progress
 
-**Current phase:** P3.5 Conversational RAG & workspaces (starting 2026-12-24). P3's remaining eval work is **deferred** by the owner (see the P3 section); P1, P2 and P3 PRs are still not merged
-**Last updated:** 2026-12-24
+**Current phase:** accounts (branch `phase-9/auth`, brought forward from P9), then deployment. P1 to P3.5 are merged into `main`. P3's remaining eval work and P3.5's multi-turn evals are still deferred.
+**Last updated:** 2026-12-26
+
+## Accounts (in progress, ADR 0037; notes in `docs/learning/auth.md`)
+- [x] Sign up (invite code), login, logout; owner on documents and chats; web login pages; nginx rate limit
+- [x] 369 unit tests, including cross-user isolation (mutation-checked)
+- [ ] Apply to the local stack (back up the database, rebuild, create the owner account first)
+- [ ] Commit, push, PR into `develop`
+- [ ] Deployment: compare free hosting options (app needs more memory than most free tiers give)
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)

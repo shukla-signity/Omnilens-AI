@@ -30,7 +30,7 @@ type Viewing =
   | { kind: 'pdf'; source: PdfSource }
   | { kind: 'video'; source: Source; at: number; nonce: number }
 
-function App() {
+function App({ email, onLogout }: { email: string; onLogout: () => void }) {
   const {
     docs,
     loadError,
@@ -217,6 +217,7 @@ function App() {
           onDelete={(id) => void onDeleteDoc(id)}
           onNewVersion={(id, file) => void uploadNewVersion(id, file)}
           onDismissNotice={dismissNotice}
+          account={{ email, onLogout }}
         />
       </aside>
 

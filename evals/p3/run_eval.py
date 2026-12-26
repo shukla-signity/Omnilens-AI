@@ -38,6 +38,7 @@ can be diffed. Standard library only.
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import urllib.parse
@@ -46,6 +47,21 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).parent
+
+
+def log_in(base: str) -> None:
+    """The API needs a session (ADR 0037): log in and keep the cookie for later requests."""
+    email, password = os.environ.get("EVAL_EMAIL"), os.environ.get("EVAL_PASSWORD")
+    if not email or not password:
+        raise SystemExit("set EVAL_EMAIL and EVAL_PASSWORD to an existing account")
+    urllib.request.install_opener(
+        urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    )
+    body = json.dumps({"email": email, "password": password}).encode()
+    req = urllib.request.Request(  # noqa: S310 - localhost
+        f"{base}/auth/login", body, {"content-type": "application/json"}, method="POST"
+    )
+    urllib.request.urlopen(req, timeout=30).close()  # noqa: S310
 
 
 def get_json(base: str, path: str):
@@ -129,6 +145,7 @@ def main() -> None:
     ap.add_argument("--base", default="http://localhost:8080/api")
     args = ap.parse_args()
 
+    log_in(args.base)
     docs = get_json(args.base, "/documents")
     rows = [json.loads(line) for line in open(args.golden) if line.strip()]
     answerable = [r for r in rows if r["expected"]]

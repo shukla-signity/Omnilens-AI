@@ -4,9 +4,11 @@ import asyncio
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from omnilens_api import conversations as chats
+from omnilens_api.auth import CurrentUser
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
 from omnilens_api.rerank import Reranker, get_reranker
@@ -44,6 +46,7 @@ class SearchOut(BaseModel):
 @router.get("/search", response_model=SearchOut)
 async def search_chunks(
     conn: Conn,
+    user: CurrentUser,
     embedder: Annotated[Embedder, Depends(get_embedder)],
     reranker: Annotated[Reranker, Depends(get_reranker)],
     q: Annotated[str, Query(min_length=1, max_length=1000, description="The question")],
@@ -56,6 +59,13 @@ async def search_chunks(
         bool, Query(description="Swap each matched chunk for its larger parent (small-to-big)")
     ] = True,
 ) -> SearchOut:
+    if document_id is None:
+        scope = await chats.user_document_ids(conn, user.id)
+    elif await chats.owns_documents(conn, user.id, [document_id]):
+        scope = document_id
+    else:
+        raise HTTPException(404, "No such document")
+
     t = time.perf_counter()
     # Questions are embedded with the *query* method (bge adds an instruction prefix).
     vector = await asyncio.to_thread(embedder.embed_query, q)
@@ -63,7 +73,7 @@ async def search_chunks(
 
     t = time.perf_counter()
     hits = await retrieve(
-        conn, q, vector, k=k, document_id=document_id, mode=mode, reranker=reranker, expand=expand
+        conn, q, vector, k=k, document_id=scope, mode=mode, reranker=reranker, expand=expand
     )
     search_ms = round((time.perf_counter() - t) * 1000, 1)
 

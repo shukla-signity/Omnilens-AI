@@ -16,6 +16,7 @@ from sqlalchemy import text
 
 from omnilens_api import conversations as chats
 from omnilens_api import jobs
+from omnilens_api.auth import CurrentUser
 from omnilens_api.db import Conn
 from omnilens_api.ingest.pipeline import original_path
 
@@ -56,8 +57,18 @@ _SELECT = """
            EXISTS (SELECT 1 FROM documents n WHERE n.version_of = d.id) AS superseded
     FROM documents d
 """
-_FIND_BY_SHA = text(_SELECT + " WHERE d.sha256 = :sha256")
-_FIND_BY_ID = text(_SELECT + " WHERE d.id = :id")
+# Every lookup names the owner (ADR 0037). Another user's document is simply "not found".
+_FIND_BY_SHA = text(_SELECT + " WHERE d.sha256 = :sha256 AND d.user_id = :u")
+_FIND_BY_ID = text(_SELECT + " WHERE d.id = :id AND d.user_id = :u")
+
+
+async def _delete_file_if_unused(conn: Conn, directory: Path, sha256: str, media_type: str) -> None:
+    """Two users with identical files share one copy on disk: keep it while anyone needs it."""
+    in_use = await conn.execute(
+        text("SELECT 1 FROM documents WHERE sha256 = :s LIMIT 1"), {"s": sha256}
+    )
+    if in_use.first() is None:
+        original_path(directory, sha256, media_type).unlink(missing_ok=True)
 
 
 def _safe_filename(name: str | None) -> str:
@@ -143,6 +154,7 @@ async def upload_document(
     request: Request,
     response: Response,
     conn: Conn,
+    user: CurrentUser,
     conversation_id: Annotated[int | None, Form()] = None,
 ) -> UploadOut:
     """Save the file and a job, then answer at once (202 Accepted = "queued, not done").
@@ -151,7 +163,7 @@ async def upload_document(
     With `conversation_id` (P3.5) the document joins that chat right away: until the worker
     is done it simply has no chunks, so the chat's questions don't find it yet.
     """
-    if conversation_id is not None and not await chats.exists(conn, conversation_id):
+    if conversation_id is not None and not await chats.exists(conn, conversation_id, user.id):
         raise HTTPException(404, "No such conversation")
     # The file goes to disk BEFORE the database rows, so a job never points at a missing
     # file. A crash in between leaves an unreferenced file, which is harmless.
@@ -164,9 +176,9 @@ async def upload_document(
         await conn.execute(
             text(
                 """
-                INSERT INTO documents (filename, sha256, media_type, mime_type)
-                VALUES (:filename, :sha256, :media_type, :mime_type)
-                ON CONFLICT (sha256) DO NOTHING RETURNING id
+                INSERT INTO documents (filename, sha256, media_type, mime_type, user_id)
+                VALUES (:filename, :sha256, :media_type, :mime_type, :u)
+                ON CONFLICT (user_id, sha256) DO NOTHING RETURNING id
                 """
             ),
             {
@@ -174,6 +186,7 @@ async def upload_document(
                 "sha256": sha256,
                 "media_type": media_type,
                 "mime_type": mime_type,
+                "u": user.id,
             },
         )
     ).scalar_one_or_none()
@@ -183,12 +196,12 @@ async def upload_document(
         if conversation_id is not None:
             await chats.attach(conn, conversation_id, [doc_id])
         await conn.commit()
-        row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
+        row = (await conn.execute(_FIND_BY_ID, {"id": doc_id, "u": user.id})).one()
         return UploadOut(**row._mapping, already_uploaded=False)
 
     # Same bytes uploaded before: reuse that document instead of doing the work again.
     await conn.rollback()
-    row = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256})).one()
+    row = (await conn.execute(_FIND_BY_SHA, {"sha256": sha256, "u": user.id})).one()
     if conversation_id is not None:
         # The same file uploaded into another chat: link the document we already have.
         await chats.attach(conn, conversation_id, [row.id])
@@ -201,7 +214,7 @@ async def upload_document(
         )
         await jobs.enqueue(conn, job_kind, {"document_id": row.id})
         await conn.commit()
-        row = (await conn.execute(_FIND_BY_ID, {"id": row.id})).one()
+        row = (await conn.execute(_FIND_BY_ID, {"id": row.id, "u": user.id})).one()
         return UploadOut(**row._mapping, already_uploaded=False)
     response.status_code = 200
     return UploadOut(**row._mapping, already_uploaded=True)
@@ -209,7 +222,7 @@ async def upload_document(
 
 @router.post("/{document_id}/versions", response_model=DocumentOut, status_code=202)
 async def upload_version(
-    document_id: int, file: UploadFile, request: Request, conn: Conn
+    document_id: int, file: UploadFile, request: Request, conn: Conn, user: CurrentUser
 ) -> DocumentOut:
     """Upload a new version of a document (ADR 0035): an extended or corrected file.
 
@@ -221,9 +234,9 @@ async def upload_version(
             text(
                 "SELECT d.media_type, d.version, "
                 "EXISTS (SELECT 1 FROM documents n WHERE n.version_of = d.id) AS superseded "
-                "FROM documents d WHERE d.id = :id"
+                "FROM documents d WHERE d.id = :id AND d.user_id = :u"
             ),
-            {"id": document_id},
+            {"id": document_id, "u": user.id},
         )
     ).first()
     if prev is None:
@@ -234,11 +247,7 @@ async def upload_version(
     same_kind = media_type == prev.media_type or {media_type, prev.media_type} <= {"video", "audio"}
     if not same_kind:
         # _receive already stored it; nothing will point at it, so don't keep an orphan.
-        in_use = await conn.execute(
-            text("SELECT 1 FROM documents WHERE sha256 = :s"), {"s": sha256}
-        )
-        if in_use.first() is None:
-            original_path(request.app.state.uploads_dir, sha256, media_type).unlink(missing_ok=True)
+        await _delete_file_if_unused(conn, request.app.state.uploads_dir, sha256, media_type)
         raise HTTPException(
             415, f"A new version of a {prev.media_type} must be a {prev.media_type}"
         )
@@ -246,9 +255,10 @@ async def upload_version(
         await conn.execute(
             text(
                 """
-                INSERT INTO documents (filename, sha256, media_type, mime_type, version_of, version)
-                VALUES (:filename, :sha256, :media_type, :mime_type, :prev, :version)
-                ON CONFLICT (sha256) DO NOTHING RETURNING id
+                INSERT INTO documents
+                    (filename, sha256, media_type, mime_type, version_of, version, user_id)
+                VALUES (:filename, :sha256, :media_type, :mime_type, :prev, :version, :u)
+                ON CONFLICT (user_id, sha256) DO NOTHING RETURNING id
                 """
             ),
             {
@@ -258,6 +268,7 @@ async def upload_version(
                 "mime_type": mime_type,
                 "prev": document_id,
                 "version": prev.version + 1,
+                "u": user.id,
             },
         )
     ).scalar_one_or_none()
@@ -267,26 +278,28 @@ async def upload_version(
     kind = "ingest_pdf" if media_type == "pdf" else "ingest_video"
     await jobs.enqueue(conn, kind, {"document_id": doc_id})
     await conn.commit()
-    row = (await conn.execute(_FIND_BY_ID, {"id": doc_id})).one()
+    row = (await conn.execute(_FIND_BY_ID, {"id": doc_id, "u": user.id})).one()
     return DocumentOut(**row._mapping)
 
 
 @router.get("", response_model=list[DocumentOut])
-async def list_documents(conn: Conn) -> list[DocumentOut]:
-    rows = await conn.execute(text(_SELECT + " ORDER BY d.id"))
+async def list_documents(conn: Conn, user: CurrentUser) -> list[DocumentOut]:
+    rows = await conn.execute(text(_SELECT + " WHERE d.user_id = :u ORDER BY d.id"), {"u": user.id})
     return [DocumentOut(**r._mapping) for r in rows]
 
 
 @router.get("/{document_id}", response_model=DocumentOut)
-async def get_document(document_id: int, conn: Conn) -> DocumentOut:
-    row = (await conn.execute(_FIND_BY_ID, {"id": document_id})).first()
+async def get_document(document_id: int, conn: Conn, user: CurrentUser) -> DocumentOut:
+    row = (await conn.execute(_FIND_BY_ID, {"id": document_id, "u": user.id})).first()
     if row is None:
         raise HTTPException(404, "No such document")
     return DocumentOut(**row._mapping)
 
 
 @router.delete("/{document_id}", status_code=204)
-async def delete_document(document_id: int, request: Request, conn: Conn) -> Response:
+async def delete_document(
+    document_id: int, request: Request, conn: Conn, user: CurrentUser
+) -> Response:
     """Delete a document everywhere: its chunks, parents and chat links (all ON DELETE
     CASCADE), its queued jobs, and the original file.
 
@@ -297,8 +310,11 @@ async def delete_document(document_id: int, request: Request, conn: Conn) -> Res
     # FOR UPDATE locks the row until we commit, so the worker can't start on it meanwhile.
     row = (
         await conn.execute(
-            text("SELECT status, sha256, media_type FROM documents WHERE id = :id FOR UPDATE"),
-            {"id": document_id},
+            text(
+                "SELECT status, sha256, media_type FROM documents"
+                " WHERE id = :id AND user_id = :u FOR UPDATE"
+            ),
+            {"id": document_id, "u": user.id},
         )
     ).first()
     if row is None:
@@ -318,12 +334,12 @@ async def delete_document(document_id: int, request: Request, conn: Conn) -> Res
     await conn.commit()
     # The file goes AFTER the commit: if the commit failed, the document must keep its file.
     # (A crash in between leaves an orphan file, which is harmless, the same as on upload.)
-    original_path(request.app.state.uploads_dir, row.sha256, row.media_type).unlink(missing_ok=True)
+    await _delete_file_if_unused(conn, request.app.state.uploads_dir, row.sha256, row.media_type)
     return Response(status_code=204)
 
 
 @router.post("/{document_id}/reprocess", response_model=DocumentOut, status_code=202)
-async def reprocess_document(document_id: int, conn: Conn) -> DocumentOut:
+async def reprocess_document(document_id: int, conn: Conn, user: CurrentUser) -> DocumentOut:
     """Run ingestion again on a stored file (replaces its chunks; the worker does the work).
 
     Needed when the pipeline learned something new about files we already hold: videos
@@ -337,16 +353,19 @@ async def reprocess_document(document_id: int, conn: Conn) -> DocumentOut:
             text(
                 """
                 UPDATE documents SET status = 'queued', error = NULL
-                WHERE id = :id AND status IN ('ready', 'failed')
+                WHERE id = :id AND user_id = :u AND status IN ('ready', 'failed')
                 RETURNING media_type
                 """
             ),
-            {"id": document_id},
+            {"id": document_id, "u": user.id},
         )
     ).scalar_one_or_none()
     if media_type is None:
         exists = (
-            await conn.execute(text("SELECT 1 FROM documents WHERE id = :id"), {"id": document_id})
+            await conn.execute(
+                text("SELECT 1 FROM documents WHERE id = :id AND user_id = :u"),
+                {"id": document_id, "u": user.id},
+            )
         ).first()
         await conn.rollback()
         if exists is None:
@@ -358,12 +377,12 @@ async def reprocess_document(document_id: int, conn: Conn) -> DocumentOut:
         {"document_id": document_id},
     )
     await conn.commit()  # status change and job exist together, or not at all
-    row = (await conn.execute(_FIND_BY_ID, {"id": document_id})).one()
+    row = (await conn.execute(_FIND_BY_ID, {"id": document_id, "u": user.id})).one()
     return DocumentOut(**row._mapping)
 
 
 @router.get("/{document_id}/transcript", response_model=list[TranscriptLine])
-async def get_transcript(document_id: int, conn: Conn) -> list[TranscriptLine]:
+async def get_transcript(document_id: int, conn: Conn, user: CurrentUser) -> list[TranscriptLine]:
     """Every sentence of a video with its own time, for the player's transcript panel.
 
     Chunks overlap by one sentence, so the same sentence is stored in two chunks: it is listed
@@ -372,7 +391,8 @@ async def get_transcript(document_id: int, conn: Conn) -> list[TranscriptLine]:
     """
     doc = (
         await conn.execute(
-            text("SELECT media_type FROM documents WHERE id = :id"), {"id": document_id}
+            text("SELECT media_type FROM documents WHERE id = :id AND user_id = :u"),
+            {"id": document_id, "u": user.id},
         )
     ).first()
     if doc is None:
@@ -398,7 +418,9 @@ async def get_transcript(document_id: int, conn: Conn) -> list[TranscriptLine]:
 
 
 @router.get("/{document_id}/file")
-async def get_document_file(document_id: int, request: Request, conn: Conn) -> FileResponse:
+async def get_document_file(
+    document_id: int, request: Request, conn: Conn, user: CurrentUser
+) -> FileResponse:
     """The original uploaded bytes, for the in-browser viewer (react-pdf, ADR 0025).
 
     The path on disk comes from the stored sha256, never from anything the client sent, so
@@ -408,8 +430,11 @@ async def get_document_file(document_id: int, request: Request, conn: Conn) -> F
     """
     row = (
         await conn.execute(
-            text("SELECT filename, sha256, media_type, mime_type FROM documents WHERE id = :id"),
-            {"id": document_id},
+            text(
+                "SELECT filename, sha256, media_type, mime_type FROM documents"
+                " WHERE id = :id AND user_id = :u"
+            ),
+            {"id": document_id, "u": user.id},
         )
     ).first()
     if row is None:
@@ -424,6 +449,7 @@ async def get_document_file(document_id: int, request: Request, conn: Conn) -> F
         filename=row.filename,
         # inline = show it in the browser; attachment would force a download.
         content_disposition_type="inline",
-        # Same bytes forever (the name IS the content hash), so the browser may cache it.
-        headers={"Cache-Control": "private, max-age=86400"},
+        # The bytes never change, but who may see them does: the browser must ask again each
+        # time (a logged-out or different user must not be served from its cache).
+        headers={"Cache-Control": "private, no-cache"},
     )

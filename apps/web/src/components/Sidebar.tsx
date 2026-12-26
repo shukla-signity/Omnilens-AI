@@ -25,6 +25,7 @@ type Props = {
   onDismissNotice: () => void
   chatList: ReactNode // the chat list, rendered under the logo
   inChat: boolean // a chat is open: picking a document starts a new chat with it
+  account: { email: string; onLogout: () => void }
 }
 
 const STATUS = {
@@ -58,6 +59,7 @@ export function Sidebar({
   onDismissNotice,
   chatList,
   inChat,
+  account,
 }: Props) {
   const [dragging, setDragging] = useState(false)
 
@@ -268,6 +270,19 @@ export function Sidebar({
           )
         })}
       </ul>
+
+      <div className="flex items-center gap-2 border-t border-zinc-200 px-4 py-3 text-xs dark:border-zinc-800">
+        <span className="min-w-0 flex-1 truncate text-zinc-500 dark:text-zinc-400" title={account.email}>
+          {account.email}
+        </span>
+        <button
+          type="button"
+          onClick={account.onLogout}
+          className="cursor-pointer rounded-md px-2 py-1 font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-900"
+        >
+          Log out
+        </button>
+      </div>
     </div>
   )
 }

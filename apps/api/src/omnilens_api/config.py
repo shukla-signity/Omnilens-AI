@@ -38,6 +38,17 @@ def whisper_model() -> str:
     return os.environ.get("WHISPER_MODEL") or "small"
 
 
+def signup_invite_code() -> str | None:
+    """Sign up needs this code (ADR 0037). Unset = nobody can create an account."""
+    return os.environ.get("SIGNUP_INVITE_CODE") or None
+
+
+def cookie_secure() -> bool:
+    """Send the login cookie over HTTPS only. Set COOKIE_SECURE=1 wherever the app is public;
+    leave it off for plain http://localhost."""
+    return os.environ.get("COOKIE_SECURE") == "1"
+
+
 def gemini_api_key() -> str | None:
     """The key lives only in .env / the environment, never in code or git (ADR 0015)."""
     return os.environ.get("GEMINI_API_KEY") or None

@@ -20,7 +20,7 @@ from omnilens_api.embeddings import Embedder, FastEmbedEmbedder
 from omnilens_api.llm.base import LLMProvider
 from omnilens_api.llm.gemini import GeminiProvider
 from omnilens_api.rerank import FastEmbedReranker, Reranker
-from omnilens_api.routes import ask, conversations, documents, health, search
+from omnilens_api.routes import ask, auth, conversations, documents, health, search
 
 
 def create_app(
@@ -58,6 +58,7 @@ def create_app(
 
     app = FastAPI(title="OmniLens AI API", lifespan=lifespan)
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(documents.router)
     app.include_router(search.router)
     app.include_router(ask.router)

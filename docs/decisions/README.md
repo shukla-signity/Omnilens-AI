@@ -43,3 +43,4 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0034](0034-web-routing-history-api.md) | Web routing: hand-rolled History API hook | P3.5 | Accepted |
 | [0035](0035-document-versions-chain.md) | Document versions as a chain of documents | P3.5 | Accepted |
 | [0036](0036-page-level-incremental-ingest.md) | Page-level incremental ingest by fingerprint | P3.5 | Accepted |
+| [0037](0037-auth-sessions-argon2.md) | Authentication: own sessions + Argon2 password hashes | P9 | Accepted |

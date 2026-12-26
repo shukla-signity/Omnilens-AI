@@ -62,8 +62,8 @@ def test_document_filter_returns_only_that_document(client, three_topics):
     assert {h["document_id"] for h in both} == {three_topics["id"], other_id}
 
 
-def test_unknown_document_returns_no_hits(client, three_topics):
-    assert client.get("/search", params={"q": "refund", "document_id": 999}).json()["hits"] == []
+def test_unknown_document_is_not_found(client, three_topics):
+    assert client.get("/search", params={"q": "refund", "document_id": 999}).status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -87,8 +87,9 @@ def test_filtered_search_still_finds_a_small_document_next_to_a_huge_one(client,
     """
     embedder = FakeEmbedder()
     db.execute(
-        "INSERT INTO documents (filename, sha256, page_count) "
-        "VALUES ('big', 'a', 1), ('small', 'b', 1)"
+        "INSERT INTO documents (filename, sha256, page_count, user_id) "
+        "SELECT v.name, v.sha, 1, u.id FROM users u, (VALUES ('big', 'a'), ('small', 'b'))"
+        " AS v(name, sha)"
     )
     big_id, small_id = (r[0] for r in db.execute("SELECT id FROM documents ORDER BY id"))
 
@@ -126,7 +127,10 @@ def test_hits_carry_kind_and_no_bbox_for_the_pypdf_baseline(client, three_topics
 def test_hits_return_the_stored_bbox_and_kind(client, db):
     """A table chunk keeps its region, so the viewer can outline exactly that table."""
     embedder = FakeEmbedder()
-    db.execute("INSERT INTO documents (filename, sha256, page_count) VALUES ('t.pdf', 'x', 3)")
+    db.execute(
+        "INSERT INTO documents (filename, sha256, page_count, user_id) "
+        "SELECT 't.pdf', 'x', 3, id FROM users"
+    )
     content = "| Plan | Price |\n|---|---|\n| Pro | 20 |"
     vec = "[" + ",".join(map(str, embedder.embed_passages([content])[0])) + "]"
     db.execute(

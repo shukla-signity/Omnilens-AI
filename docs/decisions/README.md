@@ -43,3 +43,6 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0034](0034-web-routing-history-api.md) | Web routing: hand-rolled History API hook | P3.5 | Accepted |
 | [0035](0035-document-versions-chain.md) | Document versions as a chain of documents | P3.5 | Accepted |
 | [0036](0036-page-level-incremental-ingest.md) | Page-level incremental ingest by fingerprint | P3.5 | Accepted |
+| [0037](0037-auth-sessions-argon2.md) | Authentication: own sessions + Argon2 password hashes | P9 | Accepted |
+| [0038](0038-worker-supervisor-child-process.md) | Models on demand: supervisor + worker process per job type | P9 | Accepted |
+| [0039](0039-pdf-batches-with-checkpoints.md) | PDF ingest in saved batches of pages | P9 | Accepted |

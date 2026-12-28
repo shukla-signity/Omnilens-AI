@@ -20,11 +20,29 @@ def title_from(question: str) -> str:
     return q if len(q) <= TITLE_CHARS else q[: TITLE_CHARS - 1].rstrip() + "…"
 
 
-async def exists(conn: AsyncConnection, conversation_id: int) -> bool:
+async def exists(conn: AsyncConnection, conversation_id: int, user_id: int) -> bool:
+    """Is this chat there AND owned by this user?"""
     row = await conn.execute(
-        text("SELECT 1 FROM conversations WHERE id = :id"), {"id": conversation_id}
+        text("SELECT 1 FROM conversations WHERE id = :id AND user_id = :u"),
+        {"id": conversation_id, "u": user_id},
     )
     return row.first() is not None
+
+
+async def owns_documents(conn: AsyncConnection, user_id: int, ids: Sequence[int]) -> bool:
+    row = await conn.execute(
+        text("SELECT count(*) FROM documents WHERE id = ANY(:ids) AND user_id = :u"),
+        {"ids": list(ids), "u": user_id},
+    )
+    return row.scalar_one() == len(set(ids))
+
+
+async def user_document_ids(conn: AsyncConnection, user_id: int) -> list[int]:
+    """Everything this user may search when no chat or document narrows it."""
+    rows = await conn.execute(
+        text("SELECT id FROM documents WHERE user_id = :u ORDER BY id"), {"u": user_id}
+    )
+    return [r.id for r in rows]
 
 
 async def document_ids(conn: AsyncConnection, conversation_id: int) -> list[int]:

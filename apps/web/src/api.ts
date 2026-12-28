@@ -1,5 +1,14 @@
 // Typed client for the OmniLens API. All calls go to the same origin under /api (ADR 0009).
 
+import { UNAUTHORIZED } from './auth'
+
+/** `fetch` for private routes: a 401 means the session ended, so tell the login gate. */
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const resp = await fetch(input, init)
+  if (resp.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED))
+  return resp
+}
+
 export type Hello = {
   message: string
   postgres: string
@@ -51,14 +60,14 @@ async function errorMessage(resp: Response): Promise<string> {
 export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export async function listDocuments(signal?: AbortSignal): Promise<DocumentInfo[]> {
-  const resp = await fetch('/api/documents', { signal })
+  const resp = await apiFetch('/api/documents', { signal })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo[]
 }
 
 /** Run ingestion again on a stored file (e.g. a video processed before sentence times existed). */
 export async function reprocessDocument(id: number): Promise<DocumentInfo> {
-  const resp = await fetch(`/api/documents/${id}/reprocess`, { method: 'POST' })
+  const resp = await apiFetch(`/api/documents/${id}/reprocess`, { method: 'POST' })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo
 }
@@ -67,14 +76,14 @@ export async function reprocessDocument(id: number): Promise<DocumentInfo> {
 export async function uploadVersion(id: number, file: File): Promise<DocumentInfo> {
   const form = new FormData()
   form.append('file', file)
-  const resp = await fetch(`/api/documents/${id}/versions`, { method: 'POST', body: form })
+  const resp = await apiFetch(`/api/documents/${id}/versions`, { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as DocumentInfo
 }
 
 /** Delete a document everywhere (chunks, chat links, file). 409 while it is being processed. */
 export async function deleteDocument(id: number): Promise<void> {
-  const resp = await fetch(`/api/documents/${id}`, { method: 'DELETE' })
+  const resp = await apiFetch(`/api/documents/${id}`, { method: 'DELETE' })
   if (!resp.ok) throw new Error(await errorMessage(resp))
 }
 
@@ -82,7 +91,7 @@ export type TranscriptLine = { start_s: number; end_s: number; text: string }
 
 /** Every sentence of a video, each with its own time, for the player's side panel. */
 export async function fetchTranscript(id: number, signal?: AbortSignal): Promise<TranscriptLine[]> {
-  const resp = await fetch(`/api/documents/${id}/transcript`, { signal })
+  const resp = await apiFetch(`/api/documents/${id}/transcript`, { signal })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as TranscriptLine[]
 }
@@ -92,7 +101,7 @@ export async function uploadDocument(file: File, conversationId?: number): Promi
   const form = new FormData()
   form.append('file', file) // the browser sets the multipart boundary header itself
   if (conversationId !== undefined) form.append('conversation_id', String(conversationId))
-  const resp = await fetch('/api/documents', { method: 'POST', body: form })
+  const resp = await apiFetch('/api/documents', { method: 'POST', body: form })
   if (!resp.ok) throw new Error(await errorMessage(resp))
   return (await resp.json()) as UploadResult
 }
@@ -216,7 +225,7 @@ export async function* ask(
   signal?: AbortSignal,
 ): AsyncGenerator<AskEvent> {
   // Inside a chat, the API decides the scope (the chat's documents) and keeps the history.
-  const resp = await fetch('/api/ask', {
+  const resp = await apiFetch('/api/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, conversation_id: conversationId, mode }),
@@ -266,33 +275,33 @@ async function json<T>(resp: Response): Promise<T> {
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
 export const listConversations = (signal?: AbortSignal) =>
-  fetch('/api/conversations', { signal }).then((r) => json<Conversation[]>(r))
+  apiFetch('/api/conversations', { signal }).then((r) => json<Conversation[]>(r))
 
 export const getConversation = (id: number, signal?: AbortSignal) =>
-  fetch(`/api/conversations/${id}`, { signal }).then((r) => json<ConversationDetail>(r))
+  apiFetch(`/api/conversations/${id}`, { signal }).then((r) => json<ConversationDetail>(r))
 
 export const createConversation = (documentIds: number[]) =>
-  fetch('/api/conversations', {
+  apiFetch('/api/conversations', {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify({ document_ids: documentIds }),
   }).then((r) => json<Conversation>(r))
 
 export const renameConversation = (id: number, title: string) =>
-  fetch(`/api/conversations/${id}`, {
+  apiFetch(`/api/conversations/${id}`, {
     method: 'PATCH',
     headers: JSON_HEADERS,
     body: JSON.stringify({ title }),
   }).then((r) => json<Conversation>(r))
 
 export async function deleteConversation(id: number): Promise<void> {
-  const resp = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
+  const resp = await apiFetch(`/api/conversations/${id}`, { method: 'DELETE' })
   if (!resp.ok && resp.status !== 404) throw new Error(await errorMessage(resp))
 }
 
 /** Give a chat more documents to search. */
 export const attachDocuments = (conversationId: number, documentIds: number[]) =>
-  fetch(`/api/conversations/${conversationId}/documents`, {
+  apiFetch(`/api/conversations/${conversationId}/documents`, {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify({ document_ids: documentIds }),
@@ -300,6 +309,6 @@ export const attachDocuments = (conversationId: number, documentIds: number[]) =
 
 /** Stop a chat from searching a document. The document itself is kept. */
 export const detachDocument = (conversationId: number, documentId: number) =>
-  fetch(`/api/conversations/${conversationId}/documents/${documentId}`, {
+  apiFetch(`/api/conversations/${conversationId}/documents/${documentId}`, {
     method: 'DELETE',
   }).then((r) => json<Conversation>(r))

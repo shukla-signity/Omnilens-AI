@@ -16,7 +16,7 @@ from dataclasses import replace
 
 from pypdf import PdfReader, PdfWriter
 
-from omnilens_api.ingest.layout import Block
+from omnilens_api.ingest.layout import HEADING_SEP, Block, heading_path, update_headings
 from omnilens_api.ingest.pdf import PdfError
 
 
@@ -74,6 +74,11 @@ def changed_runs(mapping: list[int | None]) -> list[list[int]]:
     return runs
 
 
+def batches(runs: list[list[int]], size: int) -> list[list[int]]:
+    """Runs cut into batches of at most `size` pages: the unit of parsing, saving and pausing."""
+    return [run[i : i + size] for run in runs for i in range(0, len(run), size)]
+
+
 def sub_pdf(data: bytes, pages: list[int]) -> bytes:
     """A new PDF holding only the given pages (1-based), in that order."""
     reader = PdfReader(io.BytesIO(data))
@@ -91,12 +96,22 @@ def place_run(blocks: list[Block], run: list[int], seed_heading: str | None) -> 
     A run parsed on its own does not know the section it starts in: its blocks before the
     first heading come back with heading=None. `seed_heading` is the heading in force at the
     end of the page before the run, so those blocks get the section they really belong to.
+    When the parser gives heading levels, the whole path is rebuilt from the seed: "2.1 Fees"
+    found in this run then still sits under the "2. Pricing" of an earlier page.
     """
     placed = []
-    seen_heading = False
+    path = seed_heading.split(HEADING_SEP) if seed_heading else []
+    seen_heading = has_levels = False
     for b in blocks:
-        seen_heading = seen_heading or b.is_heading
-        heading = b.heading if (seen_heading or b.heading is not None) else seed_heading
+        if b.is_heading:
+            seen_heading = True
+            if b.heading_level is not None:
+                has_levels = True
+                path = update_headings(path, b.text, b.heading_level)
+        if has_levels:
+            heading = heading_path(path)
+        else:
+            heading = b.heading if (seen_heading or b.heading is not None) else seed_heading
         placed.append(replace(b, page_number=run[b.page_number - 1], heading=heading))
     return placed
 

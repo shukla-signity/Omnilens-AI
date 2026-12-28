@@ -85,16 +85,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cp .env.example .env
+      # Sign up is closed without a code (ADR 0037). This stack is thrown away after the job.
+      - run: echo 'SIGNUP_INVITE_CODE=ci-invite' >> .env
       - run: docker compose up -d --build --wait
       - name: Web -> nginx -> API -> Postgres
         run: curl -fsS http://localhost:8080/api/hello | tee /dev/stderr | grep -q '"pgvector":"0.8.7"'
+      # Private routes refuse anonymous callers; signing up stores the cookie in cookies.txt.
+      - name: Login is required, then sign up
+        run: |
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' http://localhost:8080/api/documents)
+          test "$code" = 401
+          curl -fsS -c cookies.txt -H 'content-type: application/json' \
+            -d '{"email":"ci@example.com","password":"ci-password","invite_code":"ci-invite"}' \
+            http://localhost:8080/api/auth/signup
       # Alembic ran on API start (ADR 0018): the documents table exists and is empty.
       - name: Migrations applied (GET /documents)
-        run: curl -fsS http://localhost:8080/api/documents | tee /dev/stderr | grep -qx '\[\]'
+        run: curl -fsS -b cookies.txt http://localhost:8080/api/documents | tee /dev/stderr | grep -qx '\[\]'
       # No GEMINI_API_KEY in CI: /ask must answer a clear 503, not crash.
       - name: /ask without an LLM key is a clean 503
         run: |
-          code=$(curl -s -o /dev/stderr -w '%{http_code}' -X POST http://localhost:8080/api/ask \
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' -b cookies.txt -X POST http://localhost:8080/api/ask \
             -H 'content-type: application/json' -d '{"question":"hi"}')
           test "$code" = 503
       # P2 (ADR 0021): upload only saves the file and a job row, then answers 202 Accepted at once.
@@ -103,14 +113,14 @@ jobs:
       - name: Upload is queued (202), not processed inline
         run: |
           printf '%%PDF-1.4\nci smoke\n' > smoke.pdf
-          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@smoke.pdf;type=application/pdf' \
+          code=$(curl -s -b cookies.txt -o /dev/stderr -w '%{http_code}' -F 'file=@smoke.pdf;type=application/pdf' \
             http://localhost:8080/api/documents)
           test "$code" = 202
       # The server reads the file's first bytes, never the client's Content-Type header.
       - name: Upload of a non-PDF/non-MP4 is rejected (415)
         run: |
           echo 'just text' > note.txt
-          code=$(curl -s -o /dev/stderr -w '%{http_code}' -F 'file=@note.txt;type=application/pdf' \
+          code=$(curl -s -b cookies.txt -o /dev/stderr -w '%{http_code}' -F 'file=@note.txt;type=application/pdf' \
             http://localhost:8080/api/documents)
           test "$code" = 415
       - name: Logs on failure

@@ -1,7 +1,25 @@
 # Progress
 
-**Current phase:** P3.5 Conversational RAG & workspaces (starting 2026-12-24). P3's remaining eval work is **deferred** by the owner (see the P3 section); P1, P2 and P3 PRs are still not merged
-**Last updated:** 2026-12-24
+**Current phase:** accounts (branch `phase-9/auth`, brought forward from P9), then deployment. P1 to P3.5 are merged into `main`. P3's remaining eval work and P3.5's multi-turn evals are still deferred.
+**Last updated:** 2026-12-27
+
+## Accounts (in progress, ADR 0037; notes in `docs/learning/auth.md`)
+- [x] Sign up (invite code), login, logout; owner on documents and chats; web login pages; nginx rate limit
+- [x] 369 unit tests, including cross-user isolation (mutation-checked)
+- [x] Applied to the local stack (2026-12-26): owner account created, it owns all 8 documents and the chat
+- [x] Committed and pushed (`d70e7ab`)
+- [ ] PR into `develop`
+- [ ] Deployment: compare free hosting options (app needs more memory than most free tiers give)
+
+## Models on demand (in progress, branch `phase-9/ingest-memory` on top of `phase-9/auth`; ADRs 0038-0039, notes in `docs/learning/ingest-memory.md`)
+- [x] Job ownership and heartbeat lease (migration 0011); supervisor + worker process; `worker-pdf` and `worker-media` with RAM limits
+- [x] PDFs in saved batches of pages; recordings in 10-minute pieces; reranker loaded on first use
+- [x] Measured before and after with `evals/ram/measure.py` on a separate test stack
+- [ ] Repeat the before/after runs (3 each) before citing a number; most are single runs
+- [x] Applied to the local stack (2026-12-28): migration 0011, `worker` replaced by `worker-pdf` and `worker-media`; database and uploads backed up first, same row counts and chunk checksum after
+- [ ] Upload a PDF and a recording on the local stack to check the new workers there (so far only checked on the test stack)
+- [x] Committed (`9b1818c`)
+- [ ] Push, PR into `develop` (after the accounts PR)
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)
@@ -66,6 +84,8 @@
 - Today `/ask` has **no conversation memory**: one question per request, the web keeps one answer, a refresh loses it. Uploads accept PDF and MP4/MOV only (m4a probably passes the `ftyp` sniff, untested); Excel lands in P6.
 
 ## Later (ideas, not in the current phase)
+- **Show progress on long PDFs** ("page 340 of 3,853"): `ingest_slices` already knows it.
+- **pypdf for simple text PDFs:** much lighter than Docling, but it loses tables, headings and highlight boxes. Measure answer quality with the evals before routing anything to it.
 - **AI topics to add later (2026-12-24 review):** MCP server exposing search/ask as tools (P6); agentic / corrective RAG (P6); semantic cache + model fallback Gemini → Groq (P4); indirect prompt injection from uploaded docs + PII redaction (P4); per-user ACL retrieval with Postgres RLS (P4/P9); embedding fine-tuning on the golden set (P7 option); ColPali-style visual retrieval (needs a GPU, Colab only).
 - **P2 step 8: window size no longer limits jump precision.** A citation now carries the time of the exact sentence (segments), so 30 s windows only affect retrieval context. Step 8 can compare window sizes (15/30/60 s) on retrieval quality alone. Videos processed before migration 0004 have no `segments` until reprocessed (the sidebar has a reprocess button per document).
 - **Web: no component tests yet.** The UI is verified with headless-Chrome scripts, not a committed test suite. A regression of this kind (the PDF box off by 32 px after a refactor) was caught only because the script compares the box with the API's stored fractions. Worth a small Playwright test in CI if the UI keeps growing.

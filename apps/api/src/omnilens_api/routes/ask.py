@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 
 from omnilens_api import conversations as chats
 from omnilens_api import memory as mem
+from omnilens_api.auth import CurrentUser
 from omnilens_api.config import memory_window_turns
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
@@ -61,6 +62,7 @@ def _ms(start: float) -> float:
 async def ask(
     body: AskIn,
     conn: Conn,
+    user: CurrentUser,
     embedder: Annotated[Embedder, Depends(get_embedder)],
     llm: Annotated[LLMProvider, Depends(get_llm)],
     reranker: Annotated[Reranker, Depends(get_reranker)],
@@ -68,16 +70,24 @@ async def ask(
 ) -> StreamingResponse:
     started = time.perf_counter()
 
-    scope: Scope = body.document_id
+    scope: Scope
     cid = body.conversation_id
     window = memory_window_turns()
     memory = mem.Memory()
     search_query = body.question  # what gets embedded and keyword-matched
     condense_ms: float | None = None
-    if cid is not None:
+    if cid is None:
+        # "Everything" means everything of MINE: the scope is never left open (ADR 0037).
+        if body.document_id is None:
+            scope = await chats.user_document_ids(conn, user.id)
+        elif await chats.owns_documents(conn, user.id, [body.document_id]):
+            scope = body.document_id
+        else:
+            raise HTTPException(404, "No such document")
+    else:
         if body.document_id is not None:
             raise HTTPException(422, "Use conversation_id or document_id, not both")
-        if not await chats.exists(conn, cid):
+        if not await chats.exists(conn, cid, user.id):
             raise HTTPException(404, "No such conversation")
         # The workspace rule: only this chat's documents. An empty chat searches nothing.
         scope = await chats.document_ids(conn, cid)
@@ -141,7 +151,7 @@ async def ask(
         yield _event("sources", {"sources": sources})
         if not hits:
             # Nothing to ground on: answer without spending an LLM call (free-tier quota).
-            canned = EMPTY_CHAT_ANSWER if scope == [] else NO_DOCUMENTS_ANSWER
+            canned = EMPTY_CHAT_ANSWER if cid is not None and scope == [] else NO_DOCUMENTS_ANSWER
             yield _event("token", {"text": canned})
             message_id = await save_answer(canned)
             yield _event(

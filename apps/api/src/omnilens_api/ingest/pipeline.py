@@ -8,7 +8,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from pgvector import Vector
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from omnilens_api.embeddings import EMBEDDING_DIM, Embedder
 from omnilens_api.ingest.chunking import chunk_hierarchical
 from omnilens_api.ingest.incremental import (
+    batches,
     changed_runs,
     fingerprint_pages,
     headings_after,
@@ -38,6 +40,10 @@ log = logging.getLogger(__name__)
 
 class PermanentIngestError(Exception):
     """This input will fail the same way every time, so the job must not be retried."""
+
+
+class IngestPaused(Exception):
+    """Stopped on purpose between two batches of pages. What is done is saved; run again later."""
 
 
 # The extension is for humans browsing the volume; decoders read the content, not the name.
@@ -190,6 +196,83 @@ async def _replace_page_rows(
         )
 
 
+@dataclass
+class SavedBatch:
+    """A batch of pages that is parsed, with its figures already turned into text."""
+
+    blocks: list[Block]
+    described: int  # vision calls that worked
+    vlm_failed: int  # and that did not; both count towards MAX_VLM_CALLS
+
+
+async def _load_run(
+    conn: AsyncConnection, document_id: int, settings: str
+) -> tuple[list[str] | None, dict[tuple[int, int], SavedBatch]]:
+    """Progress saved by an earlier, interrupted attempt: (page fingerprints, batches by
+    (first, last) page). Progress made with other settings is of no use and is deleted."""
+    await conn.execute(
+        text("DELETE FROM ingest_runs WHERE document_id = :id AND settings <> :s"),
+        {"id": document_id, "s": settings},
+    )
+    fingerprints = (
+        await conn.execute(
+            text("SELECT fingerprints FROM ingest_runs WHERE document_id = :id"),
+            {"id": document_id},
+        )
+    ).scalar_one_or_none()
+    rows = await conn.execute(
+        text(
+            "SELECT first_page, last_page, blocks, described, vlm_failed FROM ingest_slices"
+            " WHERE document_id = :id"
+        ),
+        {"id": document_id},
+    )
+    saved = {
+        (r.first_page, r.last_page): SavedBatch(
+            [
+                Block(**{**b, "bbox": tuple(b["bbox"]) if b["bbox"] else None})  # JSON has lists
+                for b in r.blocks
+            ],
+            r.described,
+            r.vlm_failed,
+        )
+        for r in rows
+    }
+    await conn.commit()
+    return fingerprints, saved
+
+
+async def _save_batch(
+    conn: AsyncConnection, document_id: int, pages: list[int], batch: SavedBatch
+) -> None:
+    await conn.execute(
+        text(
+            """
+            INSERT INTO ingest_slices
+                (document_id, first_page, last_page, blocks, described, vlm_failed)
+            VALUES (:id, :first, :last, CAST(:blocks AS jsonb), :described, :vlm_failed)
+            ON CONFLICT (document_id, first_page) DO UPDATE SET
+                last_page = excluded.last_page, blocks = excluded.blocks,
+                described = excluded.described, vlm_failed = excluded.vlm_failed
+            """
+        ),
+        {
+            "id": document_id,
+            "first": pages[0],
+            "last": pages[-1],
+            "blocks": json.dumps([asdict(b) for b in batch.blocks]),
+            "described": batch.described,
+            "vlm_failed": batch.vlm_failed,
+        },
+    )
+    await conn.commit()
+
+
+async def _delete_run(conn: AsyncConnection, document_id: int) -> None:
+    """Forget the saved progress (its batches go with it). The caller commits."""
+    await conn.execute(text("DELETE FROM ingest_runs WHERE document_id = :id"), {"id": document_id})
+
+
 async def promote_version(conn: AsyncConnection, document_id: int, previous_id: int | None) -> None:
     """Move every chat from the previous version to this one (ADR 0035). Called in the same
     transaction that marks this version ready, so a chat never has a moment with neither."""
@@ -216,12 +299,19 @@ async def ingest_pdf(
     document_id: int,
     llm: LLMProvider | None = None,
     max_vlm_calls: int = 20,
+    batch_pages: int = 20,
+    should_pause: Callable[[], Awaitable[bool]] | None = None,
+    on_batch_saved: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, float]:
     """Extract, chunk, embed and store one PDF. Safe to run twice (idempotent).
 
     Idempotent matters because a job can run again after a crash or a lease timeout: old
     chunks are deleted and the new ones inserted in ONE transaction, so a retry replaces
     the earlier attempt instead of duplicating it.
+
+    Pages are parsed in batches of `batch_pages` and each finished batch is saved (ADR 0039).
+    An attempt that is interrupted therefore continues from the last saved batch, and page
+    images never pile up in RAM. Between batches `should_pause` may stop it: IngestPaused.
     Returns timings in ms. Raises PermanentIngestError when retrying cannot help.
     """
     doc = (
@@ -242,47 +332,88 @@ async def ingest_pdf(
     # 1. Fingerprint every page (cheap: pypdf text) and match against the previous version.
     #    A first version has nothing to match, so every page is "changed" (ADR 0036).
     t = time.perf_counter()
-    try:
-        fingerprints = await asyncio.to_thread(fingerprint_pages, data)
-    except PdfError as exc:
-        raise PermanentIngestError(str(exc)) from exc
+    settings = f"{type(parser).__name__} pages={batch_pages} vision={llm is not None}"
+    fingerprints, saved = await _load_run(conn, document_id, settings)
+    if fingerprints is None:
+        try:
+            fingerprints = await asyncio.to_thread(fingerprint_pages, data)
+        except PdfError as exc:
+            raise PermanentIngestError(str(exc)) from exc
+        await conn.execute(
+            text(
+                "INSERT INTO ingest_runs (document_id, settings, fingerprints) VALUES (:d, :s, :f)"
+            ),
+            {"d": document_id, "s": settings, "f": fingerprints},
+        )
+        await conn.commit()
     previous = await _previous_pages(conn, doc.version_of)
     mapping = match_pages(fingerprints, [p.fingerprint for p in previous])
     old_heading = {p.page_number: p.heading_after for p in previous}
-    runs = changed_runs(mapping)
+    todo = batches(changed_runs(mapping), batch_pages)
     page_numbers = list(range(1, len(fingerprints) + 1))
     fingerprint_ms = _ms(t)
 
-    # 2. Parse ONLY the changed pages. Nothing reused = parse the file as it is (no sub-PDF).
-    t = time.perf_counter()
+    # 2. Parse ONLY the changed pages, one batch at a time, skipping batches already saved.
+    #    Figures and scanned pages arrive as images: the vision model turns them into text
+    #    right away, so what we keep (in RAM and in the database) is only text.
+    extract_ms = vision_ms = 0.0
     blocks: list[Block] = []
     page_heading: dict[int, str | None] = {}
-    try:
-        if runs == [page_numbers]:
-            parsed = await asyncio.to_thread(parser.parse, data)
-            blocks = parsed.blocks
-            page_heading = headings_after(blocks, page_numbers, None)
+    described = vlm_failed = resumed = 0
+    skipped = 0  # figures without a description: no model, or over the cap
+    vision_error: str | None = None
+
+    for i, pages in enumerate(todo):
+        batch = saved.get((pages[0], pages[-1]))
+        before = pages[0] - 1  # the page before the batch: reused, or in an earlier batch
+        seed = None
+        if before >= 1:
+            old = mapping[before - 1]
+            seed = old_heading.get(old) if old is not None else page_heading.get(before)
+        if batch is not None:
+            resumed += 1
         else:
-            for run in runs:
-                before = run[0] - 1  # always a reused page (or none): runs are maximal
-                seed = old_heading.get(mapping[before - 1]) if before >= 1 else None
-                sub = await asyncio.to_thread(sub_pdf, data, run)
-                parsed = await asyncio.to_thread(parser.parse, sub)
-                run_blocks = place_run(parsed.blocks, run, seed)
-                blocks += run_blocks
-                page_heading |= headings_after(run_blocks, run, seed)
-    except PdfError as exc:
-        raise PermanentIngestError(str(exc)) from exc
-    extract_ms = _ms(t)
+            t = time.perf_counter()
+            try:
+                # Everything in one batch = parse the file as it is (no sub-PDF).
+                part = (
+                    data if pages == page_numbers else await asyncio.to_thread(sub_pdf, data, pages)
+                )
+                parsed = await asyncio.to_thread(parser.parse, part)
+            except PdfError as exc:
+                raise PermanentIngestError(str(exc)) from exc
+            placed = (
+                parsed.blocks if pages == page_numbers else place_run(parsed.blocks, pages, seed)
+            )
+            extract_ms += _ms(t)
+            t = time.perf_counter()
+            left = max(max_vlm_calls - described - vlm_failed, 0)  # the cap is per document
+            placed, vision = await describe_blocks(placed, llm, left, raise_if_all_fail=False)
+            vision_ms += _ms(t)
+            batch = SavedBatch(placed, vision.described, vision.failed)
+            skipped += vision.skipped_no_llm + vision.skipped_over_cap
+            if vision.failed and not vision.described:
+                # Maybe one bad figure, maybe the model is down: decided below, once we know
+                # the other batches. Not saved, so that a retry asks the model again.
+                vision_error = vision.last_error
+            else:
+                await _save_batch(conn, document_id, pages, batch)
+                if on_batch_saved is not None:
+                    await on_batch_saved()
+                if i + 1 < len(todo) and should_pause is not None and await should_pause():
+                    raise IngestPaused
+        blocks += batch.blocks
+        page_heading |= headings_after(batch.blocks, pages, seed)
+        described += batch.described
+        vlm_failed += batch.vlm_failed
+
+    if vision_error is not None and not described:
+        # Not one figure in the whole document worked: retry later instead of losing them all.
+        raise RuntimeError(f"vision model failed on all {vlm_failed} image(s): {vision_error}")
     for number, old in enumerate(mapping, start=1):
         if old is not None:
             page_heading[number] = old_heading[old]
 
-    # Figures and scanned pages arrive as images: the vision model turns them into text.
-    # Only changed pages get here, so unchanged figures cost no vision call.
-    t = time.perf_counter()
-    blocks, vision = await describe_blocks(blocks, llm, max_vlm_calls)
-    vision_ms = _ms(t)
     hierarchy = chunk_hierarchical(blocks)
 
     t = time.perf_counter()
@@ -311,6 +442,8 @@ async def ingest_pdf(
     if reused:
         await _copy_pages(conn, doc.version_of, reused, parents, rows)
     if not rows:
+        await _delete_run(conn, document_id)  # "reprocess" must really look again
+        await conn.commit()
         hint = "" if llm else " (no vision model configured: set GEMINI_API_KEY to read scans)"
         raise PermanentIngestError(f"No extractable text in this PDF{hint}")
     # chunk_index = reading order across the whole document: by page, then within the page.
@@ -346,6 +479,7 @@ async def ingest_pdf(
         ],
     )
     await _replace_page_rows(conn, document_id, fingerprints, page_heading)
+    await _delete_run(conn, document_id)
     await conn.execute(
         text(
             "UPDATE documents SET page_count = :pages, status = 'ready', error = NULL"
@@ -357,14 +491,15 @@ async def ingest_pdf(
     await conn.commit()  # chunks, 'ready' and the chat switch become visible together
     timings = {
         "fingerprint": fingerprint_ms,
-        "extract": extract_ms,
-        "vision": vision_ms,
+        "extract": round(extract_ms, 1),
+        "vision": round(vision_ms, 1),
         "embed": embed_ms,
         "store": _ms(t),
     }
     log.info(
         "ingested document=%s pages=%s parsed_pages=%s reused_pages=%s chunks=%s tables=%s "
-        "figures=%s scans=%s vision=%s timings_ms=%s",
+        "figures=%s scans=%s batches=%s resumed_batches=%s vision_calls=%s vision_failed=%s "
+        "vision_skipped=%s timings_ms=%s",
         document_id,
         len(fingerprints),
         len(fingerprints) - len(reused),
@@ -373,7 +508,11 @@ async def ingest_pdf(
         sum(1 for r in rows if r["kind"] == "table"),
         sum(1 for r in rows if r["kind"] == "figure"),
         sum(1 for r in rows if r["kind"] == "scan"),
-        vision,
+        len(todo),
+        resumed,
+        described + vlm_failed,
+        vlm_failed,
+        skipped,
         timings,
     )
     return timings
@@ -388,8 +527,8 @@ async def ingest_video(
 ) -> dict[str, float]:
     """Transcribe, window, embed and store one video. Idempotent, like `ingest_pdf`.
 
-    The slow part is Whisper (about as long as the video, on a laptop CPU). It runs in a
-    thread; the job lease (worker.LEASE_TIMEOUT_S) must be longer than the longest video.
+    The slow part is Whisper. It runs in a thread, so the worker's heartbeat keeps renewing the
+    job's lease meanwhile, however long the recording is.
     """
     doc = (
         await conn.execute(

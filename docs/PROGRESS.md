@@ -6,8 +6,9 @@
 ## Accounts (in progress, ADR 0037; notes in `docs/learning/auth.md`)
 - [x] Sign up (invite code), login, logout; owner on documents and chats; web login pages; nginx rate limit
 - [x] 369 unit tests, including cross-user isolation (mutation-checked)
-- [ ] Apply to the local stack (back up the database, rebuild, create the owner account first)
-- [ ] Commit, push, PR into `develop`
+- [x] Applied to the local stack (2026-12-26): owner account created, it owns all 8 documents and the chat
+- [x] Committed and pushed (`d70e7ab`)
+- [ ] PR into `develop`
 - [ ] Deployment: compare free hosting options (app needs more memory than most free tiers give)
 
 ## Models on demand (in progress, branch `phase-9/ingest-memory` on top of `phase-9/auth`; ADRs 0038-0039, notes in `docs/learning/ingest-memory.md`)
@@ -15,8 +16,10 @@
 - [x] PDFs in saved batches of pages; recordings in 10-minute pieces; reranker loaded on first use
 - [x] Measured before and after with `evals/ram/measure.py` on a separate test stack
 - [ ] Repeat the before/after runs (3 each) before citing a number; most are single runs
-- [ ] Apply to the local stack together with accounts (back up first; `docker compose up -d --build --remove-orphans` removes the old `worker` container)
-- [ ] Commit, push, PR into `develop` (after the accounts PR)
+- [x] Applied to the local stack (2026-12-28): migration 0011, `worker` replaced by `worker-pdf` and `worker-media`; database and uploads backed up first, same row counts and chunk checksum after
+- [ ] Upload a PDF and a recording on the local stack to check the new workers there (so far only checked on the test stack)
+- [x] Committed (`9b1818c`)
+- [ ] Push, PR into `develop` (after the accounts PR)
 
 ## Done
 - [x] Project direction, learning approach and roadmap agreed (see `docs/superpowers/specs/2026-12-17-omnilens-learning-roadmap-design.md`)

@@ -13,6 +13,8 @@ from typing import Protocol
 
 import numpy as np
 
+from omnilens_api.ingest.safe_text import db_safe
+
 log = logging.getLogger(__name__)
 
 
@@ -33,6 +35,9 @@ class Segment:
     start_s: float  # seconds from the start of the video
     end_s: float
     text: str  # one phrase or sentence, usually 2-8 seconds of speech
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "text", db_safe(self.text))
 
 
 @dataclass(frozen=True)

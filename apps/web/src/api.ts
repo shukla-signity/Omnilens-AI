@@ -260,6 +260,7 @@ export type Message = {
   id: number
   role: 'user' | 'assistant'
   content: string
+  status: 'pending' | 'complete' | 'partial' | 'failed' // how an assistant message ended
   condensed_query: string | null // user messages: the standalone query that was searched
   sources: Source[] | null // assistant messages: a snapshot of what was cited
   created_at: string

@@ -44,6 +44,7 @@ class ConversationOut(BaseModel):
 class MessageOut(BaseModel):
     id: int
     role: str
+    status: str  # an assistant message: pending, complete, partial or failed
     content: str
     condensed_query: str | None
     sources: list[dict[str, Any]] | None
@@ -113,7 +114,7 @@ async def get(conversation_id: int, conn: Conn, user: CurrentUser) -> Conversati
     head = await _one(conn, conversation_id, user.id)
     rows = await conn.execute(
         text(
-            "SELECT id, role, content, condensed_query, sources, created_at FROM messages "
+            "SELECT id, role, content, status, condensed_query, sources, created_at FROM messages "
             "WHERE conversation_id = :id ORDER BY id"
         ),
         {"id": conversation_id},

@@ -59,6 +59,20 @@ def render(memory: Memory) -> str:
     return "\n\n".join(parts)
 
 
+# The messages of turns that got a whole answer. A failed or half-written answer, and the
+# question it belonged to, are left out: the model must not treat them as things that were said.
+ANSWERED = """
+    SELECT id, role, content FROM (
+        SELECT id, role, content, status,
+               lead(role) OVER w AS next_role, lead(status) OVER w AS next_status
+        FROM messages WHERE conversation_id = :c
+        WINDOW w AS (ORDER BY id)
+    ) m
+    WHERE (role = 'assistant' AND status = 'complete')
+       OR (role = 'user' AND next_role = 'assistant' AND next_status = 'complete')
+"""
+
+
 async def load(conn: AsyncConnection, conversation_id: int, window_turns: int) -> Memory:
     """Summary + the last `window_turns` question/answer pairs, oldest first."""
     summary = (
@@ -68,10 +82,8 @@ async def load(conn: AsyncConnection, conversation_id: int, window_turns: int) -
     ).scalar_one()
     rows = await conn.execute(
         text(
-            "SELECT role, content FROM ("
-            "  SELECT id, role, content FROM messages WHERE conversation_id = :c"
-            "  ORDER BY id DESC LIMIT :n"
-            ") recent ORDER BY id"
+            f"SELECT role, content FROM ({ANSWERED} ORDER BY id DESC LIMIT :n) recent "  # noqa: S608
+            "ORDER BY id"
         ),
         {"c": conversation_id, "n": 2 * window_turns},
     )
@@ -140,10 +152,10 @@ async def update_summary(engine, llm: LLMProvider, conversation_id: int, window_
         rows = (
             await conn.execute(
                 text(
-                    "SELECT id, role, content FROM messages "
-                    "WHERE conversation_id = :c AND id > COALESCE(:through, 0) AND id < ALL ("
-                    "  SELECT id FROM messages WHERE conversation_id = :c"
-                    "  ORDER BY id DESC LIMIT :n"
+                    f"WITH answered AS ({ANSWERED}) "  # noqa: S608 - fixed SQL, values are bound
+                    "SELECT id, role, content FROM answered "
+                    "WHERE id > COALESCE(:through, 0) AND id < ALL ("
+                    "  SELECT id FROM answered ORDER BY id DESC LIMIT :n"
                     ") ORDER BY id"
                 ),
                 {"c": conversation_id, "through": head.summary_through, "n": 2 * window_turns},

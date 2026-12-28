@@ -46,3 +46,4 @@ ADRs are never deleted. If a choice changes, write a new ADR and mark the old on
 | [0037](0037-auth-sessions-argon2.md) | Authentication: own sessions + Argon2 password hashes | P9 | Accepted |
 | [0038](0038-worker-supervisor-child-process.md) | Models on demand: supervisor + worker process per job type | P9 | Accepted |
 | [0039](0039-pdf-batches-with-checkpoints.md) | PDF ingest in saved batches of pages | P9 | Accepted |
+| [0040](0040-pending-answer-status.md) | One answer at a time per chat: message status, not a long lock | P9 | Accepted |

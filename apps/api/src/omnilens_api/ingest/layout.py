@@ -36,6 +36,9 @@ class Block:
     # True for the heading line itself. It is NOT chunked: its words travel as the `heading`
     # prefix of every chunk under it, so they are not stored twice.
     is_heading: bool = False
+    # Depth of a heading line (1 = top). Lets a batch of pages parsed on its own be placed under
+    # the sections that were open before it (incremental.place_run). None = not known.
+    heading_level: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,7 +205,16 @@ class DoclingParser:
                     level = 1 if isinstance(item, TitleItem) else item.level
                     headings = update_headings(headings, title, level)
                     blocks.append(
-                        Block(prov.page_no, "text", title, bbox, None, heading_path(headings), True)
+                        Block(
+                            prov.page_no,
+                            "text",
+                            title,
+                            bbox,
+                            None,
+                            heading_path(headings),
+                            True,
+                            level,
+                        )
                     )
                     continue
             where = heading_path(headings)

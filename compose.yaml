@@ -2,6 +2,40 @@
 # Values like ${POSTGRES_USER} come from .env (copy it from .env.example).
 name: omnilens
 
+# `x-` keys are ignored by Compose: a place for YAML anchors (&name), which the two workers
+# below copy with `<<: *name`, so what they share is written once.
+x-worker-env: &worker-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  MODEL_IDLE_SECONDS: ${MODEL_IDLE_SECONDS:-300}
+  # Threads per model. Two workers at 4 each fill a laptop with 8 CPU threads; without this
+  # each would start 8 and they would slow each other down.
+  OMP_NUM_THREADS: ${WORKER_THREADS:-4}
+
+x-worker: &worker
+  # Runs jobs from the `jobs` table (ADR 0021). Same Dockerfile as `api`, but the `worker`
+  # target: it also installs Docling, CPU PyTorch (ADR 0022) and Whisper (ADR 0024).
+  build:
+    context: ./apps/api
+    target: worker
+  image: ${COMPOSE_PROJECT_NAME:-omnilens}-worker   # one image, shared by both workers
+  volumes:
+    - models:/models      # same embedding-model cache as the API
+    - uploads:/uploads    # reads the files the API saved
+  depends_on:
+    api:
+      # The API runs `alembic upgrade head` on start; wait for it so the jobs table exists.
+      condition: service_healthy
+  healthcheck:
+    # No HTTP port. The worker is healthy if it can still reach the database.
+    test: ["CMD", "python", "-c", "import os,psycopg; psycopg.connect(os.environ['DATABASE_URL'].replace('+psycopg','')).close()"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
+  # SIGTERM lets the current job or batch of pages finish. After 45 s the supervisor puts the
+  # job back in the queue itself; Docker's kill at 60 s is only the last resort.
+  stop_grace_period: 60s
+  restart: unless-stopped
+
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg18   # ADR 0005
@@ -61,39 +95,41 @@ services:
       # First start downloads the embedding model (~15 s on a good connection) before
       # the API answers, so allow more time before failed checks count.
       start_period: 90s
+    # mem_limit: the most RAM this container may use. The kernel kills a process that would go
+    # over it, so a leak hits this service, not the whole laptop. memswap_limit = the same
+    # number means "and no swap": a clean stop instead of a machine that crawls.
+    mem_limit: ${API_MEM:-1g}
+    memswap_limit: ${API_MEM:-1g}
     restart: unless-stopped
 
-  worker:
-    # Runs jobs from the `jobs` table (ADR 0021). Same Dockerfile as `api`, but the `worker`
-    # target: it also installs Docling and CPU PyTorch (ADR 0022), which the API does not need.
-    build:
-      context: ./apps/api
-      target: worker
+  # Two workers from one image: PDFs and audio/video are processed at the same time, and each
+  # has its own RAM limit. What stays running is a small supervisor; the process with the models
+  # starts when a job arrives and exits after MODEL_IDLE_SECONDS without work (ADR 0038).
+  worker-pdf:
+    <<: *worker
     environment:
+      <<: *worker-env
+      WORKER_KINDS: ingest_pdf
       PDF_PARSER: ${PDF_PARSER:-docling}   # `pypdf` = the light P1 baseline
+      # Pages parsed and saved at a time: what a crash can lose (ADR 0039).
+      PDF_BATCH_PAGES: ${PDF_BATCH_PAGES:-20}
       # Vision model for figures and scanned pages (ADR 0023). Empty key = those are skipped.
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       MAX_VLM_CALLS: ${MAX_VLM_CALLS:-20}   # per document: protects the free-tier quota
-      # Whisper model size for video transcripts (ADR 0024): tiny | base | small | medium.
-      # Downloaded once into the `models` volume (small is ~480 MB).
+    mem_limit: ${WORKER_PDF_MEM:-3g}
+    memswap_limit: ${WORKER_PDF_MEM:-3g}
+
+  worker-media:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_KINDS: ingest_video   # audio files are this kind too
+      # Whisper model size for transcripts (ADR 0024): tiny | base | small | medium.
+      # Downloaded into the `models` volume by the first recording (small is ~480 MB).
       WHISPER_MODEL: ${WHISPER_MODEL:-small}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-    volumes:
-      - models:/models      # same embedding-model cache as the API
-      - uploads:/uploads    # reads the PDFs the API saved
-    depends_on:
-      api:
-        # The API runs `alembic upgrade head` on start; wait for it so the jobs table exists.
-        condition: service_healthy
-    healthcheck:
-      # No HTTP port. The worker is healthy if it can still reach the database.
-      test: ["CMD", "python", "-c", "import os,psycopg; psycopg.connect(os.environ['DATABASE_URL'].replace('+psycopg','')).close()"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-    stop_grace_period: 60s   # SIGTERM lets the current job finish; kill only after 60 s
-    restart: unless-stopped
+    mem_limit: ${WORKER_MEDIA_MEM:-2500m}
+    memswap_limit: ${WORKER_MEDIA_MEM:-2500m}
 
   web:
     build: ./apps/web           # Node build stage + nginx (ADR 0009)

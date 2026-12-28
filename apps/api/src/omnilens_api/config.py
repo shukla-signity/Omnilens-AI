@@ -38,6 +38,25 @@ def whisper_model() -> str:
     return os.environ.get("WHISPER_MODEL") or "small"
 
 
+def worker_kinds() -> list[str]:
+    """Which jobs this worker takes (ADR 0038). Compose runs one worker for PDFs and one for
+    audio/video, so neither ever loads the other's models."""
+    raw = os.environ.get("WORKER_KINDS") or "ingest_pdf,ingest_video"
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
+def model_idle_seconds() -> float:
+    """How long a worker keeps its models in RAM with nothing to do. Short = RAM comes back
+    sooner; long = fewer slow starts."""
+    return float(os.environ.get("MODEL_IDLE_SECONDS") or 300)
+
+
+def pdf_batch_pages() -> int:
+    """Pages parsed and saved at a time (ADR 0039). Smaller = less lost by a crash and less RAM;
+    larger = less overhead."""
+    return max(1, int(os.environ.get("PDF_BATCH_PAGES") or 20))
+
+
 def signup_invite_code() -> str | None:
     """Sign up needs this code (ADR 0037). Unset = nobody can create an account."""
     return os.environ.get("SIGNUP_INVITE_CODE") or None

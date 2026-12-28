@@ -88,13 +88,15 @@ Every number that may go on the resume (latency, cost, accuracy, recall, % savin
 - **Migrations:** Alembic; API container runs `alembic upgrade head` on start (ADR 0018).
 - **Vectors:** `pgvector` Python package, HNSW index with cosine distance (ADR 0019).
 - **Uploads:** python-multipart (ADR 0020).
-- **Jobs:** hand-rolled Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED`; worker is the API image with another command (ADR 0021).
+- **Jobs:** hand-rolled Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED`; the running job renews its lease with a heartbeat, and every change to it checks `locked_by` (ADRs 0021, 0038).
+- **Workers:** `worker-pdf` and `worker-media` (one image, `WORKER_KINDS`). Each is a small supervisor that starts `worker.py` when a job waits; that process loads the models and exits after `MODEL_IDLE_SECONDS`, which gives the RAM back (ADR 0038). Never import a model library, `worker` or `ingest.pipeline` from `supervisor.py`. Every container that runs models has a `mem_limit`.
+- **PDF ingest:** in batches of `PDF_BATCH_PAGES`, each saved in `ingest_slices`, so a restart resumes and a waiting PDF gets its turn (ADR 0039). Recordings are transcribed in 10-minute pieces.
 - **PDF layout:** Docling for tables, figures, OCR and bboxes (ADR 0022); pypdf stays as fallback/baseline.
 - **Figures:** Gemini Flash vision via `LLMProvider` (ADR 0023).
 - **Speech-to-text:** faster-whisper `small`, local (ADR 0024).
 - **PDF viewer:** react-pdf with a bbox overlay (ADR 0025).
 - **Keyword search:** Postgres full-text, generated `tsv` column + GIN index; fused with dense results by RRF (ADR 0027). `/search` and `/ask` take `mode=dense|keyword|hybrid` (default `dense` until measured).
-- **Reranker:** `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder via fastembed behind a `Reranker` protocol; `mode=rerank` = top-20 hybrid candidates re-scored (ADR 0028).
+- **Reranker:** `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder via fastembed behind a `Reranker` protocol; `mode=rerank` = top-20 hybrid candidates re-scored (ADR 0028). The API loads it with the first rerank question (ADR 0038).
 - **Chunking:** small children are searched, their larger parents are read by the LLM (`parents` table, `chunks.parent_id`, ADR 0029); PDF chunks carry their section path (ADR 0030); video parents are cut at topic changes (ADR 0031). `/search` and `/ask` take `expand=false` to see the children.
 - **Conversations:** memory = last `MEMORY_WINDOW_TURNS` turns verbatim + a rolling summary on the conversation (ADR 0032); follow-ups are condensed into a standalone query by Gemini Flash via `LLMProvider` before retrieval, skipped on the first turn, stored as `messages.condensed_query` (ADR 0033).
 - **Document versions:** `POST /documents/{id}/versions`; a version is a full document with `version_of` → the previous one; chats move to it when it turns ready; the library hides superseded versions (ADR 0035). PDF versions re-parse only changed pages, matched by page fingerprint (`pages` table), with the heading seeded across runs (ADR 0036). Audio (MP3/WAV/M4A) and WebM use the video pipeline; files are typed by their bytes, never their name.

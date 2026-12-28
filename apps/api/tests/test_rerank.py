@@ -81,3 +81,29 @@ def test_ask_rerank_mode_includes_scores_in_sources(make_client):
     r = client.post("/ask", json={"question": "XQ-7731 valve", "mode": "rerank", "k": 1})
     assert r.status_code == 200
     assert '"rerank_score": 3.0' in r.text
+
+
+def test_the_reranker_loads_once_even_when_two_first_questions_race():
+    import threading
+    import time
+
+    from fakes import FakeReranker
+
+    from omnilens_api.rerank import LazyReranker
+
+    loads = []
+
+    def load():
+        loads.append(1)
+        time.sleep(0.1)  # long enough for the other thread to arrive
+        return FakeReranker()
+
+    lazy = LazyReranker(load)
+    assert loads == []  # creating it costs nothing
+    threads = [threading.Thread(target=lazy.score, args=("a", ["a b"])) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert loads == [1]
+    assert lazy.score("a", ["a b", "c"]) == [1.0, 0.0]

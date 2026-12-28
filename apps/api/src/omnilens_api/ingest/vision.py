@@ -8,7 +8,7 @@ it. The price is that the model can be wrong, so these chunks keep their own `ki
 """
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from omnilens_api.ingest.layout import Block
 from omnilens_api.llm.base import LLMProvider
@@ -35,10 +35,14 @@ class VisionStats:
     failed: int = 0
     skipped_no_llm: int = 0
     skipped_over_cap: int = 0
+    last_error: str | None = field(default=None, compare=False)
 
 
 async def describe_blocks(
-    blocks: list[Block], llm: LLMProvider | None, max_calls: int
+    blocks: list[Block],
+    llm: LLMProvider | None,
+    max_calls: int,
+    raise_if_all_fail: bool = True,
 ) -> tuple[list[Block], VisionStats]:
     """Fill in the text of every figure/scan block; return the blocks that now have text.
 
@@ -46,6 +50,8 @@ async def describe_blocks(
     - More image blocks than `max_calls`: the rest are dropped (free-tier quota guard).
     - One call failing is tolerated. If EVERY call fails the model is probably down or
       rate-limited, so raise: the job retries later instead of silently losing all figures.
+      A caller that passes only part of a document sets `raise_if_all_fail=False` and decides
+      itself, because one bad figure alone in its part says nothing about the model.
     """
     out: list[Block] = []
     described = failed = no_llm = over_cap = 0
@@ -77,9 +83,11 @@ async def describe_blocks(
         else:
             failed += 1
 
-    if failed and not described:
+    if failed and not described and raise_if_all_fail:
         raise RuntimeError(f"vision model failed on all {failed} image(s): {last_error}")
-    stats = VisionStats(described, failed, no_llm, over_cap)
+    stats = VisionStats(
+        described, failed, no_llm, over_cap, str(last_error) if last_error else None
+    )
     if no_llm or over_cap or failed:
         log.warning("vision incomplete: %s", stats)
     return out, stats

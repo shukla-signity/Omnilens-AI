@@ -4,6 +4,8 @@ Like `Embedder`, the rest of the app talks to the `Reranker` protocol, so tests 
 a fake and no test needs the real model.
 """
 
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -46,6 +48,27 @@ class FastEmbedReranker:
         if not passages:
             return []
         return [float(s) for s in self._model.rerank(query, passages)]
+
+
+class LazyReranker:
+    """Loads the real reranker on the first question that needs it (ADR 0038).
+
+    Only `mode=rerank` uses it, so an API nobody asks to rerank never pays its RAM. The first
+    such question waits for the load. Once loaded it stays.
+    """
+
+    def __init__(self, load: Callable[[], Reranker]) -> None:
+        self._load = load
+        self._model: Reranker | None = None
+        # `score` runs in worker threads: without the lock, two first questions at the same
+        # moment would both load the model.
+        self._lock = threading.Lock()
+
+    def score(self, query: str, passages: list[str]) -> list[float]:
+        with self._lock:
+            if self._model is None:
+                self._model = self._load()
+        return self._model.score(query, passages)
 
 
 def get_reranker(request: Request) -> Reranker:

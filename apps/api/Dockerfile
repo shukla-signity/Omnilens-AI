@@ -78,7 +78,8 @@ COPY --from=builder-worker --chown=app:app /app/.venv /app/.venv
 # Docling downloads its layout and table models from Hugging Face on first use. Keep them
 # in the `models` volume so a rebuilt container does not download ~400 MB again.
 ENV HF_HOME=/models/hf
-CMD ["python", "-m", "omnilens_api.worker"]
+# The supervisor is small and stays running; it starts omnilens_api.worker when there is work.
+CMD ["python", "-m", "omnilens_api.supervisor"]
 
 # ---------- Target `api` (last stage = the default for a plain `docker build`) ----------
 FROM runtime-base AS api

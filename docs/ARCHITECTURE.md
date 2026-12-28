@@ -35,16 +35,20 @@ flowchart LR
   A -->|"query_embed"| E["fastembed<br/>bge-small, local"]
   A -->|"HNSW cosine"| P
   A -->|"LLMProvider"| G["Gemini (free tier)"]
-  P -->|"FOR UPDATE SKIP LOCKED"| K["worker<br/>same image, other command"]
-  K -->|"PDF: layout, tables, bboxes"| D["Docling<br/>CPU torch"]
-  K -->|"figures, scanned pages"| G
-  K -->|"video: audio to sentences<br/>with timestamps"| S["faster-whisper small<br/>+ PyAV"]
-  K -->|"passage_embed, chunks<br/>kind, bbox, start_s, segments"| P
+  P -->|"PDF job waiting"| KP["worker-pdf<br/>small supervisor"]
+  P -->|"audio/video job waiting"| KM["worker-media<br/>small supervisor"]
+  KP -->|"starts; exits when idle"| D["worker process<br/>Docling (CPU torch) + embedder"]
+  KM -->|"starts; exits when idle"| S["worker process<br/>faster-whisper + embedder"]
+  D -->|"figures, scanned pages"| G
+  D -->|"saved batches, then chunks"| P
+  S -->|"transcript chunks"| P
   P --- V[("omnilens_pgdata")]
   A --- U[("uploads volume<br/>PDF and MP4 originals")]
-  K --- U
+  D --- U
+  S --- U
   A --- M[("models volume")]
-  K --- M
+  D --- M
+  S --- M
   GH[GitHub PR] --> CI["GitHub Actions<br/>pre-commit · api-tests · web · compose-smoke"]
 ```
 
@@ -56,7 +60,8 @@ What P2 added to `chunks`: `kind` (`text`, `table`, `figure`, `scan`, `video`), 
 |---|---|---|---|---|
 | `db` | `pgvector/pgvector:0.8.7-pg18` (ADR 0005) | 5434 | `pg_isready` | none |
 | `api` | `apps/api/Dockerfile` (uv, python:3.12-slim) | 8000 | `GET /health` | db healthy |
-| `worker` | same Dockerfile, `worker` target (adds Docling, CPU torch, faster-whisper) | none | can still connect to the DB | db healthy |
+| `worker-pdf` | same Dockerfile, `worker` target (adds Docling, CPU torch, faster-whisper) | none | can still connect to the DB | api healthy |
+| `worker-media` | same image as `worker-pdf`, `WORKER_KINDS=ingest_video` | none | can still connect to the DB | api healthy |
 | `web` | `apps/web/Dockerfile` (Node build, nginx 1.30) | 8080 | `GET /` | api healthy |
 
 All ports are bound to `127.0.0.1`.

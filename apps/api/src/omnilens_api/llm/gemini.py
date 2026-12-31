@@ -1,9 +1,34 @@
 """Gemini through Google's official `google-genai` SDK (ADR 0015)."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
+
+from omnilens_api.llm.base import RateLimited
+
+
+def _retry_after(details: object) -> float | None:
+    """Google puts the wait it wants into a RetryInfo entry, as a string such as "37s"."""
+    try:
+        for entry in details["error"]["details"]:  # type: ignore[index]
+            if entry.get("@type", "").endswith("RetryInfo"):
+                return float(entry["retryDelay"].removesuffix("s"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
+@contextmanager
+def _our_errors() -> Iterator[None]:
+    """Translate the SDK's 429, so nothing outside this file knows about Google's errors."""
+    try:
+        yield
+    except errors.APIError as exc:
+        if exc.code == 429:
+            raise RateLimited(_retry_after(exc.details)) from exc
+        raise
 
 
 class GeminiProvider:
@@ -17,12 +42,13 @@ class GeminiProvider:
 
     async def describe_image(self, image: bytes, prompt: str, mime_type: str = "image/png") -> str:
         """One image + one instruction in, plain text out (ADR 0023)."""
-        response = await self._client.aio.models.generate_content(
-            model=self._model,
-            contents=[types.Part.from_bytes(data=image, mime_type=mime_type), prompt],
-            # Temperature 0: a transcription should be the same every time, not creative.
-            config=types.GenerateContentConfig(temperature=0.0),
-        )
+        with _our_errors():
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=[types.Part.from_bytes(data=image, mime_type=mime_type), prompt],
+                # Temperature 0: a transcription should be the same every time, not creative.
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
         return (response.text or "").strip()
 
     async def stream(self, system: str, user: str) -> AsyncIterator[str]:
@@ -31,9 +57,10 @@ class GeminiProvider:
             # Low temperature: we want the model to stick to the sources, not be creative.
             temperature=0.2,
         )
-        response = await self._client.aio.models.generate_content_stream(
-            model=self._model, contents=user, config=config
-        )
-        async for chunk in response:
-            if chunk.text:  # some chunks carry only metadata (finish reason, usage)
-                yield chunk.text
+        with _our_errors():
+            response = await self._client.aio.models.generate_content_stream(
+                model=self._model, contents=user, config=config
+            )
+            async for chunk in response:
+                if chunk.text:  # some chunks carry only metadata (finish reason, usage)
+                    yield chunk.text

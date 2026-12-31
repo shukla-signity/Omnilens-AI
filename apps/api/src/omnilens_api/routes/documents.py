@@ -13,6 +13,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, Response, UploadFil
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from omnilens_api import conversations as chats
 from omnilens_api import jobs
@@ -89,8 +90,6 @@ def _sniff(head: bytes) -> tuple[str, str]:
     The client's Content-Type and file name are never trusted: both are whatever the
     browser or an attacker says. The bytes are what the decoder will actually read.
     """
-    if b"%PDF-" in head[:1024]:  # the spec allows the marker anywhere in the first 1024 bytes
-        return "pdf", "application/pdf"
     # ISO base media (MP4, MOV, M4A): bytes 4-8 are the box type "ftyp", 8-12 the brand.
     if head[4:8] == b"ftyp":
         if head[8:12] in _AUDIO_BRANDS:
@@ -105,6 +104,10 @@ def _sniff(head: bytes) -> tuple[str, str]:
     # WebM / Matroska: the EBML magic number. What browser screen recorders produce.
     if head[:4] == b"\x1a\x45\xdf\xa3":
         return "video", "video/webm"
+    # Last, because the PDF spec allows the marker anywhere in the first 1024 bytes: checked
+    # first, any file that merely contains it would be taken for a PDF.
+    if b"%PDF-" in head[:1024]:
+        return "pdf", "application/pdf"
     raise HTTPException(415, "Accepted files: PDF, MP4/MOV/WebM video, MP3/WAV/M4A audio")
 
 
@@ -232,7 +235,7 @@ async def upload_version(
     prev = (
         await conn.execute(
             text(
-                "SELECT d.media_type, d.version, "
+                "SELECT d.media_type, d.version, d.status, "
                 "EXISTS (SELECT 1 FROM documents n WHERE n.version_of = d.id) AS superseded "
                 "FROM documents d WHERE d.id = :id AND d.user_id = :u"
             ),
@@ -243,6 +246,14 @@ async def upload_version(
         raise HTTPException(404, "No such document")
     if prev.superseded:
         raise HTTPException(409, "A newer version exists: upload to the newest one")
+    # Chats move to a version when it is ready, from the one before it. Stacking versions on
+    # one that never got there would leave them behind.
+    if prev.status == "failed":
+        raise HTTPException(409, "This version failed to process: reprocess or delete it first")
+    if prev.status != "ready":
+        raise HTTPException(
+            409, "This version is still being processed: upload the next one when it is ready"
+        )
     sha256, media_type, mime_type = await _receive(file, request)
     same_kind = media_type == prev.media_type or {media_type, prev.media_type} <= {"video", "audio"}
     if not same_kind:
@@ -251,27 +262,31 @@ async def upload_version(
         raise HTTPException(
             415, f"A new version of a {prev.media_type} must be a {prev.media_type}"
         )
-    doc_id = (
-        await conn.execute(
-            text(
-                """
-                INSERT INTO documents
-                    (filename, sha256, media_type, mime_type, version_of, version, user_id)
-                VALUES (:filename, :sha256, :media_type, :mime_type, :prev, :version, :u)
-                ON CONFLICT (user_id, sha256) DO NOTHING RETURNING id
-                """
-            ),
-            {
-                "filename": _safe_filename(file.filename),
-                "sha256": sha256,
-                "media_type": media_type,
-                "mime_type": mime_type,
-                "prev": document_id,
-                "version": prev.version + 1,
-                "u": user.id,
-            },
-        )
-    ).scalar_one_or_none()
+    try:
+        doc_id = (
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO documents
+                        (filename, sha256, media_type, mime_type, version_of, version, user_id)
+                    VALUES (:filename, :sha256, :media_type, :mime_type, :prev, :version, :u)
+                    ON CONFLICT (user_id, sha256) DO NOTHING RETURNING id
+                    """
+                ),
+                {
+                    "filename": _safe_filename(file.filename),
+                    "sha256": sha256,
+                    "media_type": media_type,
+                    "mime_type": mime_type,
+                    "prev": document_id,
+                    "version": prev.version + 1,
+                    "u": user.id,
+                },
+            )
+        ).scalar_one_or_none()
+    except IntegrityError as exc:  # documents_one_successor: another upload got there first
+        await conn.rollback()
+        raise HTTPException(409, "A newer version exists: upload to the newest one") from exc
     if doc_id is None:
         await conn.rollback()
         raise HTTPException(409, "This exact file is already uploaded")
@@ -451,5 +466,6 @@ async def get_document_file(
         content_disposition_type="inline",
         # The bytes never change, but who may see them does: the browser must ask again each
         # time (a logged-out or different user must not be served from its cache).
-        headers={"Cache-Control": "private, no-cache"},
+        # nosniff: never guess a different type from the content.
+        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
     )

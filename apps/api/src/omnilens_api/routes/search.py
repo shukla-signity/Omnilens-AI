@@ -11,6 +11,7 @@ from omnilens_api import conversations as chats
 from omnilens_api.auth import CurrentUser
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
+from omnilens_api.ingest.safe_text import db_safe
 from omnilens_api.rerank import Reranker, get_reranker
 from omnilens_api.retrieval import retrieve
 
@@ -67,6 +68,9 @@ async def search_chunks(
         raise HTTPException(404, "No such document")
 
     t = time.perf_counter()
+    q = db_safe(q).strip()  # NUL can't be stored or matched, and blank is no question
+    if not q:
+        raise HTTPException(422, "The question is empty")
     # Questions are embedded with the *query* method (bge adds an instruction prefix).
     vector = await asyncio.to_thread(embedder.embed_query, q)
     embed_ms = round((time.perf_counter() - t) * 1000, 1)

@@ -44,7 +44,7 @@ from omnilens_api.ingest.pipeline import (
     set_status,
 )
 from omnilens_api.ingest.transcribe import Transcriber, WhisperTranscriber
-from omnilens_api.llm.base import LLMProvider
+from omnilens_api.llm.base import LLMProvider, RateLimited
 from omnilens_api.llm.gemini import GeminiProvider
 
 log = logging.getLogger("omnilens.worker")
@@ -55,6 +55,12 @@ HEARTBEAT_S = 30.0
 # ...and is handed to another worker after this long without a renewal. It no longer has to be
 # longer than the slowest job, only long enough to survive a few missed heartbeats.
 LEASE_TIMEOUT_S = 120.0
+# A rate-limited job waits 1, 2, 4... minutes, at most an hour, and is given up on after this
+# many waits without any progress: more than a day, so a daily quota has reset by then.
+RATE_LIMIT_PAUSE_S = 60.0
+RATE_LIMIT_PAUSE_CAP_S = 3600.0
+MAX_DEFERRALS = 30
+WAITING_FOR_QUOTA = "Waiting for the AI service's free limit to reset. This retries by itself."
 
 
 class LeaseLost(Exception):
@@ -84,10 +90,11 @@ class Context:
 Handler = Callable[[Context, AsyncConnection, jobs.Job], Awaitable[None]]
 
 
-async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
-    # Called between two batches of pages, on their own connection.
+def _between_batches(ctx: Context, job: jobs.Job):
+    """What an ingest calls between two saved batches, each on its own connection."""
+
     async def should_pause() -> bool:
-        """Let go if we are shutting down, or so another waiting PDF gets its turn."""
+        """Let go if we are shutting down, or so another waiting job gets its turn."""
         if ctx.stop.is_set():
             return True
         async with ctx.engine.connect() as c:
@@ -97,6 +104,11 @@ async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) 
         async with ctx.engine.connect() as c:
             await jobs.progressed(c, job.id, ctx.worker_id)
 
+    return should_pause, batch_saved
+
+
+async def handle_ingest_pdf(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
+    should_pause, batch_saved = _between_batches(ctx, job)
     await ingest_pdf(
         conn,
         ctx.embedder,
@@ -116,7 +128,16 @@ async def handle_ingest_video(ctx: Context, conn: AsyncConnection, job: jobs.Job
         raise PermanentIngestError(
             "This worker has no speech-to-text model (the `whisper` dependency group is missing)"
         )
-    await ingest_video(conn, ctx.embedder, ctx.transcriber, ctx.uploads, job.payload["document_id"])
+    should_pause, batch_saved = _between_batches(ctx, job)
+    await ingest_video(
+        conn,
+        ctx.embedder,
+        ctx.transcriber,
+        ctx.uploads,
+        job.payload["document_id"],
+        should_pause,
+        batch_saved,
+    )
 
 
 HANDLERS: dict[str, Handler] = {
@@ -140,7 +161,35 @@ async def _keep_lease(ctx: Context, job: jobs.Job) -> None:
 async def _run_job(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
     if ctx.prepare is not None:
         await ctx.prepare(ctx)
-    await HANDLERS[job.kind](ctx, conn, job)
+    handler = HANDLERS.get(job.kind)
+    if handler is None:
+        raise PermanentIngestError(f"Unknown kind of job: {job.kind}")
+    await handler(ctx, conn, job)
+
+
+def _user_message(exc: Exception) -> str:
+    """What the document shows. Our own ingest errors are written for the user; anything else
+    can carry SQL, file paths or document text, so it stays in the log and the jobs table."""
+    if isinstance(exc, PermanentIngestError):
+        return str(exc)
+    return f"Processing failed ({type(exc).__name__}). The details are in the worker log."
+
+
+async def _wait_for_quota(
+    ctx: Context, conn: AsyncConnection, job: jobs.Job, exc: RateLimited
+) -> None:
+    waits = job.payload.get("deferrals", 0)
+    document_id = job.payload.get("document_id")
+    if waits >= MAX_DEFERRALS:
+        message = "The AI service's free limit did not reset for over a day. Try again later."
+        await jobs.fail(conn, job.id, message, permanent=True, worker_id=ctx.worker_id)
+        await set_status(conn, document_id, "failed", message)
+        return
+    backoff = min(RATE_LIMIT_PAUSE_S * 2**waits, RATE_LIMIT_PAUSE_CAP_S)
+    delay = max(exc.retry_after or 0, backoff)
+    log.warning("job %s is rate limited: trying again in %.0f s", job.id, delay)
+    await set_status(conn, document_id, "queued", WAITING_FOR_QUOTA)
+    await jobs.defer(conn, job.id, ctx.worker_id, delay, str(exc) or "rate limited")
 
 
 async def _with_lease(ctx: Context, conn: AsyncConnection, job: jobs.Job) -> None:
@@ -176,6 +225,9 @@ async def run_once(ctx: Context) -> bool:
             log.info("job %s paused, back in the queue", job.id)
             await set_status(conn, document_id, "queued")
             await jobs.release(conn, job.id, ctx.worker_id)
+        except RateLimited as exc:
+            await conn.rollback()
+            await _wait_for_quota(ctx, conn, job, exc)
         except Exception as exc:  # a job must never take the worker down
             await conn.rollback()  # discard half-finished work from the failed transaction
             # DataError: Postgres refused the content itself, so a retry would parse it
@@ -192,7 +244,7 @@ async def run_once(ctx: Context) -> bool:
                     conn,
                     document_id,
                     "failed" if outcome == "failed" else "queued",
-                    str(exc) if outcome == "failed" else None,
+                    _user_message(exc) if outcome == "failed" else None,
                 )
         else:
             await jobs.complete(conn, job.id, ctx.worker_id)

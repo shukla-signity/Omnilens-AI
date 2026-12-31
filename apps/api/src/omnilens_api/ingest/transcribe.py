@@ -6,7 +6,7 @@ loads a 480 MB model.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -47,9 +47,22 @@ class Transcript:
     segments: list[Segment]
 
 
+@dataclass(frozen=True)
+class Piece:
+    """Up to PIECE_S seconds of a recording, transcribed. Times count from the recording's start."""
+
+    end_s: float  # where this piece ends: resume from here
+    language: str | None
+    segments: list[Segment]
+    last: bool
+
+
 class Transcriber(Protocol):
-    def transcribe(self, path: Path) -> Transcript:
-        """Blocking and CPU-heavy: call from a worker thread. Raises MediaError if unreadable."""
+    def pieces(
+        self, path: Path, start_s: float = 0.0, language: str | None = None
+    ) -> Iterator[Piece]:
+        """The recording from `start_s` on, one piece at a time. Each step is blocking and
+        CPU-heavy: take it in a worker thread. Raises MediaError if unreadable."""
         ...
 
 
@@ -69,16 +82,64 @@ def split_points(audio: np.ndarray, piece_s: int = PIECE_S) -> list[tuple[int, i
     return [*pieces, (start, len(audio))]
 
 
-def _decode(path: Path) -> np.ndarray:
-    from faster_whisper.audio import decode_audio  # PyAV underneath
+def _decode(path: Path) -> Iterator[np.ndarray]:
+    """The audio as mono 16 kHz float blocks of about 30 s, decoded as we go.
 
-    return decode_audio(str(path), sampling_rate=SAMPLE_RATE)
+    faster-whisper's `decode_audio` does the same steps but returns the whole recording as
+    one array: about 690 MB for three hours, on top of the model.
+    """
+    import av
+
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    fifo = av.audio.fifo.AudioFifo()
+
+    def resampled(frame) -> Iterator[np.ndarray]:
+        for out in resampler.resample(frame):  # None flushes what the resampler still holds
+            yield out.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
+
+    with av.open(str(path), mode="r", metadata_errors="ignore") as container:
+        frames = container.decode(audio=0)
+        while True:
+            try:
+                frame = next(frames)
+            except StopIteration:
+                break
+            except av.error.InvalidDataError:  # one broken packet: skip it
+                continue
+            frame.pts = None  # ignore broken timestamps
+            fifo.write(frame)
+            if fifo.samples >= 500_000:
+                yield from resampled(fifo.read())
+        if fifo.samples:
+            yield from resampled(fifo.read())
+        yield from resampled(None)
+
+
+def _cut(blocks: Iterable[np.ndarray], skip: int) -> Iterator[tuple[int, np.ndarray, bool]]:
+    """Regroup decoded blocks into (first sample, audio, is it the last) pieces, leaving out
+    the first `skip` samples. Only about one piece is in memory at a time."""
+    size = PIECE_S * SAMPLE_RATE
+    held: list[np.ndarray] = []
+    length, start = 0, skip
+    for block in blocks:
+        if skip:
+            dropped = min(skip, len(block))
+            block, skip = block[dropped:], skip - dropped
+        held.append(block)
+        length += len(block)
+        while length > size:
+            audio = np.concatenate(held)
+            end = split_points(audio, PIECE_S)[0][1]
+            yield start, audio[:end], False
+            held, length, start = [audio[end:]], len(audio) - end, start + end
+    if length:
+        yield start, np.concatenate(held), True
 
 
 class WhisperTranscriber:
     """faster-whisper: Whisper re-implemented on CTranslate2, int8-quantised for CPU."""
 
-    def __init__(self, model, decode: Callable[[Path], np.ndarray] = _decode) -> None:
+    def __init__(self, model, decode: Callable[[Path], Iterable[np.ndarray]] = _decode) -> None:
         self._model = model
         self._decode = decode
 
@@ -109,22 +170,37 @@ class WhisperTranscriber:
             return cls(load(local_files_only=False))
 
     def transcribe(self, path: Path) -> Transcript:
-        try:
-            audio = self._decode(path)
-        except Exception as exc:
-            # PyAV raises av.error.* (InvalidDataError, FileNotFoundError...). We do not import
-            # av just to name them: anything that fails while decoding means "not usable media".
-            if type(exc).__module__.startswith("av"):
-                raise MediaError(f"Could not read this video: {exc}") from exc
-            raise
-        duration = len(audio) / SAMPLE_RATE
-        out: list[Segment] = []
-        language: str | None = None
-        for start, end in split_points(audio):
+        """The whole recording at once (the integration tests and one-off use)."""
+        pieces = list(self.pieces(path))
+        return Transcript(
+            round(pieces[-1].end_s, 2) if pieces else 0.0,
+            next((p.language for p in pieces if p.language), None),
+            [s for p in pieces for s in p.segments],
+        )
+
+    def pieces(
+        self, path: Path, start_s: float = 0.0, language: str | None = None
+    ) -> Iterator[Piece]:
+        def blocks():  # so that a failure to even open the file happens inside the `try`
+            yield from self._decode(path)
+
+        cut = _cut(blocks(), round(start_s * SAMPLE_RATE))
+        while True:
+            try:
+                item = next(cut, None)
+            except Exception as exc:
+                # PyAV raises av.error.* (InvalidDataError, FileNotFoundError...). We do not
+                # name them: anything from av that fails while decoding means "not usable".
+                if type(exc).__module__.startswith("av"):
+                    raise MediaError(f"Could not read this video: {exc}") from exc
+                raise
+            if item is None:
+                return
+            first, audio, last = item
             segments, info = self._model.transcribe(
-                audio[start:end],
-                # Detected in the first piece that has speech, then kept: a short or noisy piece
-                # on its own could be mistaken for another language.
+                audio,
+                # Detected in the first piece that has speech, then kept: a short or noisy
+                # piece on its own could be mistaken for another language.
                 language=language,
                 # VAD (voice activity detection) removes silence and music before Whisper
                 # hears them. Without it Whisper invents text ("Thanks for watching!") there.
@@ -137,7 +213,7 @@ class WhisperTranscriber:
             # Whisper predicts timestamps, and the last one can land past the end of the audio
             # (seen: a segment ending at 45.2 s in a 44.2 s video). Clamp to the real length.
             # Its times count from the start of the piece: add where the piece starts.
-            offset, limit = start / SAMPLE_RATE, end / SAMPLE_RATE
+            offset, limit = first / SAMPLE_RATE, (first + len(audio)) / SAMPLE_RATE
             found = [
                 Segment(*_clamp(offset + s.start, offset + s.end, limit), s.text.strip())
                 for s in segments
@@ -145,14 +221,8 @@ class WhisperTranscriber:
             ]
             if found:
                 language = info.language
-            out += found
-        log.info(
-            "transcribed %.0f s of audio into %d segments (language=%s)",
-            duration,
-            len(out),
-            language,
-        )
-        return Transcript(round(duration, 2), language, out)
+            log.info("transcribed up to %.0f s (%d segments)", limit, len(found))
+            yield Piece(limit, language, found, last)
 
 
 def _clamp(start: float, end: float, duration: float) -> tuple[float, float]:

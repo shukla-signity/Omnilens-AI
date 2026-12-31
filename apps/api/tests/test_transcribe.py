@@ -37,7 +37,7 @@ def run(model, decode_error=None):
     def decode(path):
         if decode_error:
             raise decode_error
-        return np.zeros(round(model.duration * SAMPLE_RATE), dtype=np.float32)
+        return [np.zeros(round(model.duration * SAMPLE_RATE), dtype=np.float32)]
 
     return WhisperTranscriber(model, decode).transcribe(Path("x.mp4"))
 

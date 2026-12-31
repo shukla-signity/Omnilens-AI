@@ -33,11 +33,13 @@ x-worker: &worker
       # The API runs `alembic upgrade head` on start; wait for it so the jobs table exists.
       condition: service_healthy
   healthcheck:
-    # No HTTP port. The worker is healthy if it can still reach the database.
-    test: ["CMD", "python", "-c", "import os,psycopg; psycopg.connect(os.environ['DATABASE_URL'].replace('+psycopg','')).close()"]
+    # No HTTP port. The supervisor touches this file every few seconds while it is well, and
+    # stops when workers keep crashing. `find` prints it only if it is under a minute old.
+    test: ["CMD-SHELL", "test -n \"$$(find /tmp/supervisor-alive -mmin -1)\""]
     interval: 15s
     timeout: 5s
     retries: 3
+    start_period: 10s
   # SIGTERM lets the current job or batch of pages finish. After 45 s the supervisor puts the
   # job back in the queue itself; Docker's kill at 60 s is only the last resort.
   stop_grace_period: 60s

@@ -130,7 +130,8 @@ async def progressed(conn: AsyncConnection, job_id: int, worker_id: str | None) 
     """
     await conn.execute(
         text(
-            "UPDATE jobs SET attempts = 1, updated_at = now() WHERE id = :id"
+            "UPDATE jobs SET attempts = 1, payload = payload - 'deferrals', updated_at = now()"
+            " WHERE id = :id"
             " AND status = 'running' AND locked_by IS NOT DISTINCT FROM :worker_id"
         ),
         {"id": job_id, "worker_id": worker_id},
@@ -149,6 +150,42 @@ async def release(conn: AsyncConnection, job_id: int, worker_id: str | None) -> 
         {"id": job_id, "worker_id": worker_id},
     )
     await conn.commit()
+
+
+async def defer(
+    conn: AsyncConnection, job_id: int, worker_id: str | None, delay_s: float, error: str
+) -> None:
+    """Run it again later, without using up an attempt: nothing is wrong with the job, something
+    it needs (the LLM's free-tier quota) is not available yet. `payload.deferrals` counts the
+    waits since the last progress, so that it can't wait for ever."""
+    await conn.execute(
+        text(
+            """
+            UPDATE jobs SET status = 'queued', locked_at = NULL, locked_by = NULL, error = :error,
+                attempts = greatest(attempts - 1, 0),
+                payload = jsonb_set(payload, '{deferrals}',
+                    to_jsonb(coalesce((payload->>'deferrals')::int, 0) + 1)),
+                run_at = now() + make_interval(secs => :delay), updated_at = now()
+            WHERE id = :id AND status = 'running' AND locked_by IS NOT DISTINCT FROM :worker_id
+            """
+        ),
+        {"id": job_id, "worker_id": worker_id, "delay": delay_s, "error": error[:2000]},
+    )
+    await conn.commit()
+
+
+async def lease_expired(conn: AsyncConnection, worker_id: str, timeout_s: float) -> bool:
+    """Has this worker's running job gone without a heartbeat for too long?"""
+    found = await conn.execute(
+        text(
+            "SELECT 1 FROM jobs WHERE status = 'running' AND locked_by = :worker_id"
+            " AND locked_at < now() - make_interval(secs => CAST(:timeout AS float8))"
+        ),
+        {"worker_id": worker_id, "timeout": timeout_s},
+    )
+    result = found.first() is not None
+    await conn.rollback()
+    return result
 
 
 async def complete(conn: AsyncConnection, job_id: int, worker_id: str | None = None) -> None:

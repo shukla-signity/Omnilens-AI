@@ -30,12 +30,17 @@ from omnilens_api.ingest.incremental import (
 from omnilens_api.ingest.layout import Block, PdfParser
 from omnilens_api.ingest.pdf import PdfError
 from omnilens_api.ingest.topics import topic_groups
-from omnilens_api.ingest.transcribe import MediaError, Transcriber
+from omnilens_api.ingest.transcribe import MediaError, Piece, Segment, Transcriber
 from omnilens_api.ingest.video import build_parents
 from omnilens_api.ingest.vision import describe_blocks
 from omnilens_api.llm.base import LLMProvider
 
 log = logging.getLogger(__name__)
+
+# Chunks embedded and inserted at a time. A very large document has tens of thousands, and
+# all their vectors as Python lists at once would be hundreds of MB.
+EMBED_BATCH = 1000
+TRANSCRIPT_RUN = "transcript"  # ingest_runs.settings for a recording's saved pieces
 
 
 class PermanentIngestError(Exception):
@@ -273,6 +278,79 @@ async def _delete_run(conn: AsyncConnection, document_id: int) -> None:
     await conn.execute(text("DELETE FROM ingest_runs WHERE document_id = :id"), {"id": document_id})
 
 
+async def _insert_chunks(
+    conn: AsyncConnection, embedder: Embedder, statement, rows: list[dict]
+) -> float:
+    """Embed (the rows that have no vector yet) and insert, one batch at a time, inside the
+    caller's transaction. Returns the ms spent embedding."""
+    embed_ms = 0.0
+    for first in range(0, len(rows), EMBED_BATCH):
+        batch = rows[first : first + EMBED_BATCH]
+        new = [r["content"] for r in batch if r["embedding"] is None]
+        t = time.perf_counter()
+        vectors = await asyncio.to_thread(embedder.embed_passages, new) if new else []
+        embed_ms += _ms(t)
+        if len(vectors) != len(new) or any(len(v) != EMBEDDING_DIM for v in vectors):
+            raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
+        made = iter(vectors)
+        await conn.execute(
+            statement,
+            [
+                {**r, "embedding": Vector(next(made)).to_text()} if r["embedding"] is None else r
+                for r in batch
+            ],
+        )
+    return round(embed_ms, 1)
+
+
+async def _load_pieces(
+    conn: AsyncConnection, document_id: int
+) -> tuple[list[Segment], float, str | None, int, bool]:
+    """What an earlier attempt already transcribed: (segments, where it stopped, language,
+    number of pieces, was that the end of the recording)."""
+    rows = (
+        await conn.execute(
+            text(
+                "SELECT s.blocks FROM ingest_slices s JOIN ingest_runs r USING (document_id)"
+                " WHERE s.document_id = :id AND r.settings = :settings ORDER BY s.first_page"
+            ),
+            {"id": document_id, "settings": TRANSCRIPT_RUN},
+        )
+    ).all()
+    await conn.commit()
+    segments = [Segment(*g) for r in rows for g in r.blocks["segments"]]
+    if not rows:
+        return segments, 0.0, None, 0, False
+    end = rows[-1].blocks
+    return segments, end["end_s"], end["language"], len(rows), end["last"]
+
+
+async def _save_piece(conn: AsyncConnection, document_id: int, number: int, piece: Piece) -> None:
+    # The checkpoint tables of ADR 0039: a recording's "pages" are its numbered pieces.
+    await conn.execute(
+        text(
+            "INSERT INTO ingest_runs (document_id, settings, fingerprints)"
+            " VALUES (:id, :settings, '{}') ON CONFLICT (document_id) DO NOTHING"
+        ),
+        {"id": document_id, "settings": TRANSCRIPT_RUN},
+    )
+    blocks = {
+        "end_s": piece.end_s,
+        "language": piece.language,
+        "last": piece.last,
+        "segments": [[g.start_s, g.end_s, g.text] for g in piece.segments],
+    }
+    await conn.execute(
+        text(
+            "INSERT INTO ingest_slices"
+            " (document_id, first_page, last_page, blocks, described, vlm_failed)"
+            " VALUES (:id, :n, :n, CAST(:blocks AS jsonb), 0, 0)"
+        ),
+        {"id": document_id, "n": number, "blocks": json.dumps(blocks)},
+    )
+    await conn.commit()
+
+
 async def promote_version(conn: AsyncConnection, document_id: int, previous_id: int | None) -> None:
     """Move every chat from the previous version to this one (ADR 0035). Called in the same
     transaction that marks this version ready, so a chat never has a moment with neither."""
@@ -414,15 +492,7 @@ async def ingest_pdf(
         if old is not None:
             page_heading[number] = old_heading[old]
 
-    hierarchy = chunk_hierarchical(blocks)
-
-    t = time.perf_counter()
-    vectors = await asyncio.to_thread(
-        embedder.embed_passages, [c.content for c in hierarchy.chunks]
-    )
-    embed_ms = _ms(t)
-    if len(vectors) != len(hierarchy.chunks) or any(len(v) != EMBEDDING_DIM for v in vectors):
-        raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
+    hierarchy = await asyncio.to_thread(chunk_hierarchical, blocks)
 
     # 3. One list of parents and chunks: freshly parsed ones, plus copies of the reused pages.
     parents = [{"page_number": p.page_number, "content": p.content} for p in hierarchy.parents]
@@ -434,9 +504,9 @@ async def ingest_pdf(
             "kind": c.kind,
             "bbox": json.dumps(dict(zip("ltrb", c.bbox, strict=True))) if c.bbox else None,
             "parent_ix": c.parent_ix,
-            "embedding": Vector(v).to_text(),
+            "embedding": None,  # computed batch by batch, just before the insert
         }
-        for c, v in zip(hierarchy.chunks, vectors, strict=True)
+        for c in hierarchy.chunks
     ]
     reused = [(new, old) for new, old in enumerate(mapping, start=1) if old is not None]
     if reused:
@@ -455,7 +525,9 @@ async def ingest_pdf(
         document_id,
         [{**p, "start_s": None, "end_s": None, "segments": None} for p in parents],
     )
-    await conn.execute(
+    embed_ms = await _insert_chunks(
+        conn,
+        embedder,
         text(
             """
             INSERT INTO chunks (document_id, page_number, chunk_index, content, kind, bbox,
@@ -494,7 +566,7 @@ async def ingest_pdf(
         "extract": round(extract_ms, 1),
         "vision": round(vision_ms, 1),
         "embed": embed_ms,
-        "store": _ms(t),
+        "store": round(_ms(t) - embed_ms, 1),
     }
     log.info(
         "ingested document=%s pages=%s parsed_pages=%s reused_pages=%s chunks=%s tables=%s "
@@ -524,8 +596,11 @@ async def ingest_video(
     transcriber: Transcriber,
     uploads: Path,
     document_id: int,
+    should_pause: Callable[[], Awaitable[bool]] | None = None,
+    on_piece_saved: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, float]:
-    """Transcribe, window, embed and store one video. Idempotent, like `ingest_pdf`.
+    """Transcribe, window, embed and store one video. Idempotent, like `ingest_pdf`, and like
+    it resumable: each finished piece of the recording is saved (ADR 0039).
 
     The slow part is Whisper. It runs in a thread, so the worker's heartbeat keeps renewing the
     job's lease meanwhile, however long the recording is.
@@ -545,29 +620,36 @@ async def ingest_video(
         raise PermanentIngestError("original file is missing from the uploads volume")
 
     t = time.perf_counter()
-    try:
-        transcript = await asyncio.to_thread(transcriber.transcribe, path)
-    except MediaError as exc:
-        raise PermanentIngestError(str(exc)) from exc
+    segments, duration_s, language, pieces, done = await _load_pieces(conn, document_id)
+    if not done:
+        remaining = transcriber.pieces(path, duration_s, language)
+        try:
+            while (piece := await asyncio.to_thread(next, remaining, None)) is not None:
+                pieces += 1
+                segments += piece.segments
+                duration_s, language = piece.end_s, piece.language
+                await _save_piece(conn, document_id, pieces, piece)
+                if on_piece_saved is not None:
+                    await on_piece_saved()
+                if not piece.last and should_pause is not None and await should_pause():
+                    raise IngestPaused
+        except MediaError as exc:
+            raise PermanentIngestError(str(exc)) from exc
+    duration_s = round(duration_s, 2)
     transcribe_ms = _ms(t)
 
-    if not transcript.segments:
+    if not segments:
+        await _delete_run(conn, document_id)  # "reprocess" must really listen again
+        await conn.commit()
         raise PermanentIngestError("No speech was found in this video")
     # Parents are cut where the subject changes: embed every sentence, find the valleys in
     # similarity between neighbours (ingest/topics.py), then build small children inside each.
     t = time.perf_counter()
-    sentence_vectors = await asyncio.to_thread(
-        embedder.embed_passages, [s.text for s in transcript.segments]
-    )
+    sentence_vectors = await asyncio.to_thread(embedder.embed_passages, [s.text for s in segments])
     topic_ms = _ms(t)
-    parents = build_parents(topic_groups(transcript.segments, sentence_vectors))
+    groups = await asyncio.to_thread(topic_groups, segments, sentence_vectors)
+    parents = build_parents(groups)
     chunks = [child for p in parents for child in p.children]
-
-    t = time.perf_counter()
-    vectors = await asyncio.to_thread(embedder.embed_passages, [c.content for c in chunks])
-    embed_ms = _ms(t)
-    if len(vectors) != len(chunks) or any(len(v) != EMBEDDING_DIM for v in vectors):
-        raise RuntimeError("Embedder returned unexpected vectors")  # transient: retry
 
     t = time.perf_counter()
     parent_ids = await _replace_parents(
@@ -588,7 +670,9 @@ async def ingest_video(
     )
     # Each child's parent: children are listed parent by parent, in the same order.
     child_parent = [pid for pid, p in zip(parent_ids, parents, strict=True) for _ in p.children]
-    await conn.execute(
+    embed_ms = await _insert_chunks(
+        conn,
+        embedder,
         text(
             """
             INSERT INTO chunks (document_id, page_number, chunk_index, content, kind,
@@ -610,30 +694,36 @@ async def ingest_video(
                 "segments": json.dumps(
                     [{"s": g.start_s, "e": g.end_s, "t": g.text} for g in c.segments]
                 ),
-                "embedding": Vector(v).to_text(),
+                "embedding": None,
             }
-            for c, v, pid in zip(chunks, vectors, child_parent, strict=True)
+            for c, pid in zip(chunks, child_parent, strict=True)
         ],
     )
     await conn.execute(
         text("UPDATE documents SET duration_s = :d, status = 'ready', error = NULL WHERE id = :id"),
-        {"id": document_id, "d": transcript.duration_s},
+        {"id": document_id, "d": duration_s},
     )
+    await _delete_run(conn, document_id)
     # A new version of a recording: chats move to it now (no page reuse for media, ADR 0036).
     await promote_version(conn, document_id, doc.version_of)
     await conn.commit()  # chunks and 'ready' become visible together, or not at all
-    timings = {"transcribe": transcribe_ms, "topics": topic_ms, "embed": embed_ms, "store": _ms(t)}
+    timings = {
+        "transcribe": transcribe_ms,  # this attempt only, if it resumed
+        "topics": topic_ms,
+        "embed": embed_ms,
+        "store": round(_ms(t) - embed_ms, 1),
+    }
     log.info(
         "ingested video document=%s duration_s=%s segments=%s chunks=%s parents=%s language=%s "
         "realtime_factor=%.2f timings_ms=%s",
         document_id,
-        transcript.duration_s,
-        len(transcript.segments),
+        duration_s,
+        len(segments),
         len(chunks),
         len(parents),
-        transcript.language,
+        language,
         # >1 means slower than real time. This is the number ADR 0024 told us to measure.
-        (transcribe_ms / 1000) / transcript.duration_s if transcript.duration_s else 0.0,
+        (transcribe_ms / 1000) / duration_s if duration_s else 0.0,
         timings,
     )
     return timings

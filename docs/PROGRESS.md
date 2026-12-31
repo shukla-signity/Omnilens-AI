@@ -7,10 +7,12 @@
 From the 2026-12-28 audit. Order: A (bugs), B (infra), D (web), C (optimisation), E1 (P4 LLMOps).
 - [x] A1-A5, A11 (connection held during streams, concurrent questions, unsaved failed answers, old versions searched, unstorable characters, forged sources); migration 0012, ADR 0040
 - [x] Committed (not pushed)
-- [ ] Apply to the local stack (rebuild all images, recreate `db`; migrations 0012-0013; back up first)
+- [ ] Apply to the local stack (rebuild all images, recreate `db`; migrations 0012-0014; back up first)
 - [x] B1, B3, B6, B9 (Dockerfile cache, logs and Postgres limits, nginx gzip/headers/limits, job indexes and purge; migration 0013). Checked on a separate test stack, not yet on the local one
 - [ ] From B6, left out: unprivileged nginx image; real client IP behind a proxy (with the deploy work)
-- [ ] A6-A10, A12, B5; then B2, B4, B7, B8, D, C, P4. B10 goes with the deploy work
+- [x] A6-A10, A12, B5 (version rules, crash-loop and hang detection, rate-limit waiting, resumable recordings, batched saves, small items; migration 0014). Checked on a separate test stack
+- [ ] Left out from A12: citation check does not know which document (needs a new citation format, with the evals in P4)
+- [ ] B2, B4, B7, B8, D, C, P4. B10 goes with the deploy work
 
 ## Accounts (in progress, ADR 0037; notes in `docs/learning/auth.md`)
 - [x] Sign up (invite code), login, logout; owner on documents and chats; web login pages; nginx rate limit

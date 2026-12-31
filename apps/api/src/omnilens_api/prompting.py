@@ -32,6 +32,7 @@ sources, and you cite only the sources.\
 """
 
 NO_DOCUMENTS_ANSWER = "No documents have been uploaded yet, so there is nothing to search."
+NO_MATCH_ANSWER = "Nothing in these documents matched your question. Try other words."
 EMPTY_CHAT_ANSWER = "This chat has no documents yet. Attach one to ask about it."
 
 

@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.background import BackgroundTask
 from starlette.types import Receive, Send
 from starlette.types import Scope as ASGIScope
@@ -27,10 +27,12 @@ from omnilens_api.auth import CurrentUser
 from omnilens_api.config import memory_window_turns
 from omnilens_api.db import Conn
 from omnilens_api.embeddings import Embedder, get_embedder
-from omnilens_api.llm.base import LLMProvider, get_llm
+from omnilens_api.ingest.safe_text import db_safe
+from omnilens_api.llm.base import LLMProvider, RateLimited, get_llm
 from omnilens_api.prompting import (
     EMPTY_CHAT_ANSWER,
     NO_DOCUMENTS_ANSWER,
+    NO_MATCH_ANSWER,
     SYSTEM_PROMPT,
     build_user_prompt,
     check_citations,
@@ -52,6 +54,12 @@ class AskIn(BaseModel):
     # P3.5: ask inside a chat. The chat's documents become the search scope and both the
     # question and the answer are saved to its history. Without it, /ask works as before.
     conversation_id: int | None = None
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def _not_blank(cls, value: object) -> object:
+        """Drop what Postgres can't store and the edges, so min_length refuses a blank one."""
+        return db_safe(value).strip() if isinstance(value, str) else value
 
 
 def _event(name: str, data: dict) -> str:
@@ -165,6 +173,7 @@ async def ask(
             reranker=reranker,
             expand=body.expand,
         )
+        searchable = bool(hits) or await chats.has_chunks(conn, scope)
         # Give the connection back now. FastAPI would only do it after the whole stream, and a
         # few slow answers would then use up the pool.
         await conn.close()
@@ -204,7 +213,10 @@ async def ask(
         yield _event("sources", {"sources": sources})
         if not hits:
             # Nothing to ground on: answer without spending an LLM call (free-tier quota).
-            canned = EMPTY_CHAT_ANSWER if cid is not None and scope == [] else NO_DOCUMENTS_ANSWER
+            if cid is not None and scope == []:
+                canned = EMPTY_CHAT_ANSWER
+            else:
+                canned = NO_MATCH_ANSWER if searchable else NO_DOCUMENTS_ANSWER
             yield _event("token", {"text": canned})
             await finish("complete", canned)
             yield _event(
@@ -239,7 +251,9 @@ async def ask(
             # Log the details server-side; send the client only a generic message, since
             # SDK errors can echo request details.
             log.exception("LLM stream failed")
-            if getattr(exc, "code", None) == 404:
+            if isinstance(exc, RateLimited):
+                message = "The AI service's free limit is used up for now. Try again in a minute."
+            elif getattr(exc, "code", None) == 404:
                 message = "The language model was not found: check GEMINI_MODEL in .env."
             else:
                 message = f"The language model call failed ({type(exc).__name__})."

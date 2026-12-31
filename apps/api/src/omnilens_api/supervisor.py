@@ -13,8 +13,12 @@ import os
 import signal
 import socket
 import sys
+import threading
+import time
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -27,6 +31,16 @@ log = logging.getLogger("omnilens.supervisor")
 
 POLL_INTERVAL_S = 1.0
 RETRY_S = 5.0  # pause after a crashed worker or a database error, so we never spin
+MAX_BACKOFF_S = 300.0
+# A worker that keeps dying before it even holds a job (bad settings, a broken install) is
+# restarted less and less often, and after this many in a row we report unhealthy.
+UNHEALTHY_AFTER = 3
+# The healthcheck (compose.yaml) wants this file to have been touched in the last minute.
+ALIVE_FILE = Path(os.environ.get("SUPERVISOR_ALIVE_FILE", "/tmp/supervisor-alive"))  # noqa: S108
+TICK_S = 5.0
+HUNG_S = 60.0  # no tick for this long = our own event loop is stuck: exit, Docker restarts us
+CHILD_CHECK_S = 30.0  # how often we look whether the running worker still renews its lease
+HUNG_STRIKES = 3  # this many expired looks in a row: after a laptop sleep it gets time to renew
 STUCK_CHECK_S = 30.0
 LEASE_TIMEOUT_S = 120.0  # same as worker.LEASE_TIMEOUT_S (importing it would load the pipeline)
 # On shutdown the worker gets this long to reach the end of its job or batch. Compose's
@@ -51,14 +65,53 @@ async def _sleep(stop: asyncio.Event, seconds: float) -> None:
         pass
 
 
+def crash_pause(crashes: int) -> float:
+    """5, 10, 20 ... seconds, up to five minutes."""
+    return min(RETRY_S * 2 ** min(crashes - 1, 16), MAX_BACKOFF_S)
+
+
+class Health:
+    """Proof of life for the healthcheck and the watchdog."""
+
+    def __init__(self, path: Path = ALIVE_FILE) -> None:
+        self.path = path
+        self.crashes = 0  # workers in a row that died before holding a job
+        self.ticked = time.monotonic()
+
+    def tick(self) -> None:
+        self.ticked = time.monotonic()
+        if self.crashes < UNHEALTHY_AFTER:  # crash looping: let the file go stale
+            self.path.touch()
+
+    async def keep_ticking(self) -> None:
+        while True:
+            self.tick()
+            await asyncio.sleep(TICK_S)
+
+
+def _watchdog(health: Health) -> None:
+    """A thread, because a stuck event loop can't notice anything about itself. Plain Docker
+    restarts a container that exits, never one that is only "unhealthy"."""
+    while True:
+        time.sleep(TICK_S)
+        if time.monotonic() - health.ticked > HUNG_S:
+            log.error("the supervisor is stuck: exiting so that it gets restarted")
+            os._exit(1)
+
+
+class WorkerExit(NamedTuple):
+    code: int
+    rescued: int  # jobs it was holding when it died
+
+
 async def run_worker(
     engine: AsyncEngine,
     stop: asyncio.Event,
     command: Sequence[str] = WORKER_COMMAND,
     env: dict[str, str] | None = None,
     grace_s: float = STOP_GRACE_S,
-) -> int:
-    """Start one worker, wait until it exits, and rescue its job if it died. Returns its code."""
+) -> WorkerExit:
+    """Start one worker, wait until it exits, and rescue its job if it died or hung."""
     worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
     child = await asyncio.create_subprocess_exec(
         *command, env={**os.environ, **(env or {}), "WORKER_ID": worker_id}
@@ -66,9 +119,27 @@ async def run_worker(
     log.info("started worker %s (pid %s)", worker_id, child.pid)
     exited = asyncio.create_task(child.wait())
     stopping = asyncio.create_task(stop.wait())
-    await asyncio.wait({exited, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    strikes = 0
+    hung = False
+    while not (exited.done() or stopping.done()):
+        done, _ = await asyncio.wait(
+            {exited, stopping}, timeout=CHILD_CHECK_S, return_when=asyncio.FIRST_COMPLETED
+        )
+        if done:
+            break
+        try:
+            async with engine.connect() as conn:
+                expired = await jobs.lease_expired(conn, worker_id, LEASE_TIMEOUT_S)
+        except (SQLAlchemyError, OSError):  # can't tell while the database is away
+            expired = False
+        strikes = strikes + 1 if expired else 0
+        if strikes >= HUNG_STRIKES:
+            log.warning("worker %s stopped responding: killing it", worker_id)
+            hung = True
+            child.kill()
+            break
     stopping.cancel()
-    asked_to_stop = not exited.done()
+    asked_to_stop = not exited.done() and not hung
     if asked_to_stop:
         child.terminate()
         try:
@@ -78,19 +149,31 @@ async def run_worker(
             child.kill()
     code = await exited
     log.info("worker %s exited with code %s", worker_id, code)
+    rescued = 0
     if code != 0:
         async with engine.connect() as conn:
             # Being stopped is not the job's fault, so it does not cost it an attempt.
-            reason = "The worker was stopped" if asked_to_stop else exit_reason(code)
+            if asked_to_stop:
+                reason = "The worker was stopped"
+            elif hung:
+                reason = "The worker stopped responding"
+            else:
+                reason = exit_reason(code)
             rescued = await jobs.recover_from(
                 conn, worker_id, reason, count_attempt=not asked_to_stop
             )
         if rescued:
             log.warning("job of worker %s recovered: %s", worker_id, reason)
-    return code
+    return WorkerExit(code, rescued)
 
 
-async def supervise(engine: AsyncEngine, kinds: list[str], stop: asyncio.Event) -> None:
+async def supervise(
+    engine: AsyncEngine,
+    kinds: list[str],
+    stop: asyncio.Event,
+    health: Health,
+    command: Sequence[str] = WORKER_COMMAND,
+) -> None:
     loop = asyncio.get_running_loop()
     next_stuck_check = 0.0
     while not stop.is_set():
@@ -103,8 +186,13 @@ async def supervise(engine: AsyncEngine, kinds: list[str], stop: asyncio.Event) 
                     next_stuck_check = loop.time() + STUCK_CHECK_S
                 work = await jobs.waiting(conn, kinds)
             if work:
-                code = await run_worker(engine, stop)
-                pause = 0.0 if code == 0 else RETRY_S
+                result = await run_worker(engine, stop, command)
+                if result.code == 0 or result.rescued or stop.is_set():
+                    health.crashes = 0
+                    pause = 0.0 if result.code == 0 else RETRY_S
+                else:
+                    health.crashes += 1
+                    pause = crash_pause(health.crashes)
         except (SQLAlchemyError, OSError) as exc:  # the database is restarting
             log.warning("database not reachable: %s", type(exc).__name__)
             pause = RETRY_S
@@ -120,7 +208,12 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
     kinds = worker_kinds()
     log.info("watching for jobs: %s", ", ".join(kinds))
-    await supervise(engine, kinds, stop)
+    health = Health()
+    health.tick()
+    ticking = asyncio.create_task(health.keep_ticking())
+    threading.Thread(target=_watchdog, args=(health,), daemon=True).start()
+    await supervise(engine, kinds, stop, health)
+    ticking.cancel()
     await engine.dispose()
     log.info("supervisor stopped")
 

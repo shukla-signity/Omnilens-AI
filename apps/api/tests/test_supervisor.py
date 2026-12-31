@@ -50,9 +50,10 @@ def run_child(mode: str, stop_when=None, grace_s: float = 5) -> int:
         task = asyncio.create_task(stopper()) if stop_when else None
         try:
             command = (sys.executable, "-c", CHILD, mode)
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 supervisor.run_worker(engine, stop, command, grace_s=grace_s), 30
             )
+            return result.code
         finally:
             if task:
                 task.cancel()
@@ -93,9 +94,10 @@ def test_the_real_worker_process_ingests_nothing_and_exits_when_idle(db):
     async def go():
         engine = create_async_engine(os.environ["DATABASE_URL"])
         try:
-            return await supervisor.run_worker(
+            result = await supervisor.run_worker(
                 engine, asyncio.Event(), env={"MODEL_IDLE_SECONDS": "0"}
             )
+            return result.code
         finally:
             await engine.dispose()
 

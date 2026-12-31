@@ -120,10 +120,10 @@ class FakeTranscriber:
         self.error = error
         self.paths: list = []
 
-    def transcribe(self, path):
-        from omnilens_api.ingest.transcribe import Transcript
+    def pieces(self, path, start_s: float = 0.0, language: str | None = None):
+        from omnilens_api.ingest.transcribe import Piece
 
         self.paths.append(path)
         if self.error:
             raise self.error
-        return Transcript(self.duration_s, "en", self.segments)
+        yield Piece(self.duration_s, "en", self.segments, last=True)

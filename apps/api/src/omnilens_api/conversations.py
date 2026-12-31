@@ -52,6 +52,15 @@ async def user_document_ids(conn: AsyncConnection, user_id: int) -> list[int]:
     return [r.id for r in rows]
 
 
+async def has_chunks(conn: AsyncConnection, scope: int | Sequence[int]) -> bool:
+    """Is there anything searchable in these documents at all?"""
+    ids = [scope] if isinstance(scope, int) else list(scope)
+    found = await conn.execute(
+        text("SELECT 1 FROM chunks WHERE document_id = ANY(:ids) LIMIT 1"), {"ids": ids}
+    )
+    return found.first() is not None
+
+
 async def document_ids(conn: AsyncConnection, conversation_id: int) -> list[int]:
     """The chat's document set: the only documents its questions may search."""
     rows = await conn.execute(

@@ -216,6 +216,9 @@ export function Sidebar({
                   {d.status === 'failed' && d.error && (
                     <span className="mt-1 block text-xs text-red-600 dark:text-red-400">{d.error}</span>
                   )}
+                  {d.status === 'queued' && d.error && (
+                    <span className="mt-1 block text-xs text-amber-600 dark:text-amber-400">{d.error}</span>
+                  )}
                 </span>
               </button>
               {d.status !== 'processing' && (

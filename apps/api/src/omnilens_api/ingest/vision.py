@@ -7,13 +7,19 @@ it. The price is that the model can be wrong, so these chunks keep their own `ki
 (figure / scan) and the UI can label them as machine-written.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass, field, replace
 
 from omnilens_api.ingest.layout import Block
-from omnilens_api.llm.base import LLMProvider
+from omnilens_api.llm.base import LLMProvider, RateLimited
 
 log = logging.getLogger(__name__)
+
+# A per-minute limit is worth waiting out here, with the batch still in memory. A longer one
+# (the daily quota) is raised to the worker, which puts the job back in the queue.
+RATE_LIMIT_TRIES = 3
+MAX_WAIT_S = 60.0
 
 FIGURE_PROMPT = (
     "This image is a figure cropped from a document. Describe it so that someone searching the "
@@ -36,6 +42,19 @@ class VisionStats:
     skipped_no_llm: int = 0
     skipped_over_cap: int = 0
     last_error: str | None = field(default=None, compare=False)
+
+
+async def _describe(llm: LLMProvider, image: bytes, prompt: str) -> str:
+    for attempt in range(1, RATE_LIMIT_TRIES + 1):
+        try:
+            return (await llm.describe_image(image, prompt)).strip()
+        except RateLimited as exc:
+            wait = 15.0 * attempt if exc.retry_after is None else exc.retry_after
+            if attempt == RATE_LIMIT_TRIES or wait > MAX_WAIT_S:
+                raise
+            log.info("vision call rate limited: waiting %.0f s", wait)
+            await asyncio.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 async def describe_blocks(
@@ -69,7 +88,9 @@ async def describe_blocks(
             continue
         prompt = SCAN_PROMPT if block.kind == "scan" else FIGURE_PROMPT
         try:
-            text = (await llm.describe_image(block.image, prompt)).strip()
+            text = await _describe(llm, block.image, prompt)
+        except RateLimited:
+            raise  # not this image's fault: dropping it would lose the figure for good
         except Exception as exc:  # one bad image must not sink the document
             failed += 1
             last_error = exc

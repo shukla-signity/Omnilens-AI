@@ -126,7 +126,8 @@ def test_transient_error_gives_up_after_max_attempts(db, uploads):
     run_worker(uploads, embedder=FlakyEmbedder(failures=99))
 
     status, error, _ = doc_row(db, doc_id)
-    assert (status, error) == ("failed", "model hiccup")
+    assert status == "failed" and error.startswith("Processing failed (RuntimeError)")
+    assert db.execute("SELECT error FROM jobs").fetchone()[0] == "model hiccup"
 
 
 def test_database_failure_while_storing_chunks_leaves_no_chunks(db, uploads):

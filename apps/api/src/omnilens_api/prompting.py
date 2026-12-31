@@ -5,6 +5,7 @@ against hallucination in a plain RAG system, and it is only as good as retrieval
 the right chunk was not retrieved, the best the model can do is say it doesn't know.
 """
 
+import html
 import re
 
 from omnilens_api.ingest.video import format_time
@@ -34,6 +35,15 @@ NO_DOCUMENTS_ANSWER = "No documents have been uploaded yet, so there is nothing 
 EMPTY_CHAT_ANSWER = "This chat has no documents yet. Attach one to ask about it."
 
 
+# The tags that give the prompt its structure. Documents, filenames and earlier turns are
+# untrusted: their "<" is escaped where it would open or close one of these.
+_STRUCTURE_TAG = re.compile(r"<(?=\s*/?\s*(?:source|conversation)\b)", re.IGNORECASE)
+
+
+def _inert(s: str) -> str:
+    return _STRUCTURE_TAG.sub("&lt;", s)
+
+
 def _location(hit: Hit) -> str:
     """`page="4"` for a document chunk, `time="01:30"` (where it starts) for a video chunk."""
     if hit.page_number is not None:
@@ -54,10 +64,11 @@ def _body(hit: Hit) -> str:
 def build_user_prompt(question: str, hits: list[Hit], history: str = "") -> str:
     """Sources + question, preceded by the conversation so far when there is one (P3.5)."""
     sources = "\n\n".join(
-        f'<source n="{i}" file="{h.filename}" {_location(h)}>\n{_body(h)}\n</source>'
+        f'<source n="{i}" file="{html.escape(h.filename)}" {_location(h)}>\n'
+        f"{_inert(_body(h))}\n</source>"
         for i, h in enumerate(hits, start=1)
     )
-    prefix = f"<conversation>\n{history}\n</conversation>\n\n" if history else ""
+    prefix = f"<conversation>\n{_inert(history)}\n</conversation>\n\n" if history else ""
     return f"{prefix}Sources:\n\n{sources}\n\nQuestion: {question}"
 
 

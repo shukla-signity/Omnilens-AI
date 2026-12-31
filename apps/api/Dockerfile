@@ -17,8 +17,9 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+# Only what decides WHICH dependencies to install. Our code is copied later, in each stage, so
+# editing a .py file does not invalidate the (very large) dependency layer.
+COPY pyproject.toml uv.lock ./
 
 # ---------- Stage 1a: API dependencies (slim) ----------
 FROM builder-base AS builder-api
@@ -26,6 +27,8 @@ FROM builder-base AS builder-api
 # a full reinstall. Then our code, installed as a regular (non-editable) package.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
+COPY README.md ./
+COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
@@ -35,6 +38,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM builder-base AS builder-worker
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --group docling --group whisper --no-install-project
+COPY README.md ./
+COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --group docling --group whisper --no-editable
 

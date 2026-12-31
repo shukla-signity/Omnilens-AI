@@ -38,9 +38,16 @@ async def owns_documents(conn: AsyncConnection, user_id: int, ids: Sequence[int]
 
 
 async def user_document_ids(conn: AsyncConnection, user_id: int) -> list[int]:
-    """Everything this user may search when no chat or document narrows it."""
+    """Everything this user may search when no chat or document narrows it.
+
+    A version is left out once its replacement is ready, or both would be cited side by side."""
     rows = await conn.execute(
-        text("SELECT id FROM documents WHERE user_id = :u ORDER BY id"), {"u": user_id}
+        text(
+            "SELECT id FROM documents d WHERE d.user_id = :u AND NOT EXISTS ("
+            "  SELECT 1 FROM documents n WHERE n.version_of = d.id AND n.status = 'ready'"
+            ") ORDER BY d.id"
+        ),
+        {"u": user_id},
     )
     return [r.id for r in rows]
 
@@ -77,11 +84,12 @@ async def add_message(
     *,
     condensed_query: str | None = None,
     sources: list[dict[str, Any]] | None = None,
+    status: str = "complete",
 ) -> int:
     """Append one message, bump the chat's updated_at, return the message id."""
     stmt = text(
-        "INSERT INTO messages (conversation_id, role, content, condensed_query, sources) "
-        "VALUES (:c, :role, :content, :cq, :sources) RETURNING id"
+        "INSERT INTO messages (conversation_id, role, content, condensed_query, sources, status) "
+        "VALUES (:c, :role, :content, :cq, :sources, :status) RETURNING id"
     ).bindparams(bindparam("sources", type_=JSONB))
     row = await conn.execute(
         stmt,
@@ -91,12 +99,67 @@ async def add_message(
             "content": content,
             "cq": condensed_query,
             "sources": sources,
+            "status": status,
         },
     )
     await conn.execute(
         text("UPDATE conversations SET updated_at = now() WHERE id = :c"), {"c": conversation_id}
     )
     return row.scalar_one()
+
+
+# A pending answer older than this was abandoned (the API was killed mid-answer): it must not
+# keep its chat blocked. Comfortably longer than any real answer (the LLM call times out at 60 s).
+PENDING_TIMEOUT = "5 minutes"
+
+
+async def claim_turn(
+    conn: AsyncConnection, conversation_id: int, question: str
+) -> tuple[int, int] | None:
+    """Save a question and its pending answer. None if an answer is already being written.
+
+    The row lock makes check-then-insert atomic; it is released when the caller commits.
+    Returns (question message id, answer message id).
+    """
+    await conn.execute(
+        text("SELECT id FROM conversations WHERE id = :c FOR UPDATE"), {"c": conversation_id}
+    )
+    busy = await conn.execute(
+        text(
+            "SELECT 1 FROM messages WHERE conversation_id = :c AND status = 'pending' "
+            "AND created_at > now() - CAST(:age AS text)::interval"
+        ),
+        {"c": conversation_id, "age": PENDING_TIMEOUT},
+    )
+    if busy.first() is not None:
+        return None
+    asked = await add_message(conn, conversation_id, "user", question)
+    answer = await add_message(conn, conversation_id, "assistant", "", status="pending")
+    return asked, answer
+
+
+async def set_condensed_query(conn: AsyncConnection, message_id: int, query: str) -> None:
+    await conn.execute(
+        text("UPDATE messages SET condensed_query = :q WHERE id = :id"),
+        {"q": query, "id": message_id},
+    )
+
+
+async def finish_answer(
+    conn: AsyncConnection,
+    message_id: int,
+    status: str,
+    content: str = "",
+    sources: list[dict[str, Any]] | None = None,
+) -> None:
+    """Fill in a pending answer. A no-op if the chat was deleted meanwhile."""
+    stmt = text(
+        "UPDATE messages SET status = :status, content = :content, sources = :sources "
+        "WHERE id = :id"
+    ).bindparams(bindparam("sources", type_=JSONB))
+    await conn.execute(
+        stmt, {"status": status, "content": content, "sources": sources, "id": message_id}
+    )
 
 
 async def name_if_new(conn: AsyncConnection, conversation_id: int, question: str) -> None:

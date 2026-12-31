@@ -4,6 +4,13 @@ name: omnilens
 
 # `x-` keys are ignored by Compose: a place for YAML anchors (&name), which the two workers
 # below copy with `<<: *name`, so what they share is written once.
+# Docker keeps every log line by default. This keeps at most 3 files of 10 MB per service.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-worker-env: &worker-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
   MODEL_IDLE_SECONDS: ${MODEL_IDLE_SECONDS:-300}
@@ -35,6 +42,7 @@ x-worker: &worker
   # job back in the queue itself; Docker's kill at 60 s is only the last resort.
   stop_grace_period: 60s
   restart: unless-stopped
+  logging: *logging
 
 services:
   db:
@@ -59,7 +67,16 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+    # shared_buffers: Postgres's own page cache. work_mem: per sort or join, per query.
+    # maintenance_work_mem: building an index, mainly the HNSW vector index.
+    command: >
+      postgres -c shared_buffers=256MB -c work_mem=8MB -c maintenance_work_mem=256MB
+    # A parallel index build shares that memory through /dev/shm, which is only 64 MB by default.
+    shm_size: 320mb
+    mem_limit: ${DB_MEM:-1g}
+    memswap_limit: ${DB_MEM:-1g}
     restart: unless-stopped
+    logging: *logging
 
   api:
     build: ./apps/api           # uses apps/api/Dockerfile
@@ -101,6 +118,7 @@ services:
     mem_limit: ${API_MEM:-1g}
     memswap_limit: ${API_MEM:-1g}
     restart: unless-stopped
+    logging: *logging
 
   # Two workers from one image: PDFs and audio/video are processed at the same time, and each
   # has its own RAM limit. What stays running is a small supervisor; the process with the models
@@ -146,6 +164,7 @@ services:
       retries: 5
       start_period: 5s
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   pgdata:

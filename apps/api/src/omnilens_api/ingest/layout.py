@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from omnilens_api.ingest.pdf import PdfError, extract_pages
+from omnilens_api.ingest.safe_text import db_safe
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,12 @@ class Block:
     # Depth of a heading line (1 = top). Lets a batch of pages parsed on its own be placed under
     # the sections that were open before it (incremental.place_run). None = not known.
     heading_level: int | None = None
+
+    def __post_init__(self) -> None:
+        # Every parser and the vision model build Blocks, so this is the one place to clean.
+        object.__setattr__(self, "text", db_safe(self.text))
+        if self.heading is not None:
+            object.__setattr__(self, "heading", db_safe(self.heading))
 
 
 @dataclass(frozen=True)

@@ -50,9 +50,15 @@ function apply(a: Answer, ev: AskEvent): Answer {
   }
 }
 
+const UNFINISHED: Partial<Record<Message['status'], string>> = {
+  pending: 'This answer is still being written. Reload in a moment.',
+  partial: 'The answer was cut off before it finished.',
+  failed: 'No answer was saved for this question.',
+}
+
 /**
- * Stored messages -> question/answer pairs. A question whose answer was never saved (the LLM
- * call failed, or the tab closed mid-stream) shows as an error turn instead of disappearing.
+ * Stored messages -> question/answer pairs. An answer that failed or was cut off (the LLM
+ * call failed, or the tab closed mid-stream) shows as an error turn, with any text it got.
  * Citation warnings are not stored, so restored turns show none.
  */
 export function toAnswers(messages: Message[]): Answer[] {
@@ -80,8 +86,8 @@ export function toAnswers(messages: Message[]): Answer[] {
           ...last,
           text: m.content,
           sources: m.sources ?? [],
-          status: 'done',
-          error: undefined,
+          status: m.status === 'complete' ? 'done' : 'error',
+          error: UNFINISHED[m.status],
         }
       }
     }

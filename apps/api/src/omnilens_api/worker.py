@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sqlalchemy.exc import DataError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from omnilens_api import jobs
@@ -177,7 +178,9 @@ async def run_once(ctx: Context) -> bool:
             await jobs.release(conn, job.id, ctx.worker_id)
         except Exception as exc:  # a job must never take the worker down
             await conn.rollback()  # discard half-finished work from the failed transaction
-            permanent = isinstance(exc, PermanentIngestError)
+            # DataError: Postgres refused the content itself, so a retry would parse it
+            # all again only to be refused again.
+            permanent = isinstance(exc, PermanentIngestError | DataError)
             if not permanent:
                 log.exception("job %s failed", job.id)
             outcome = await jobs.fail(

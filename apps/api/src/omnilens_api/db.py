@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 def make_engine(url: str) -> AsyncEngine:
     # pool_pre_ping: test a pooled connection before handing it out, so a
     # restarted database doesn't surface as a broken-connection error.
-    return create_async_engine(url, pool_pre_ping=True)
+    # pool_timeout: fail a request after 10 s of waiting for a connection, not the default 30.
+    return create_async_engine(
+        url, pool_pre_ping=True, pool_size=10, max_overflow=10, pool_timeout=10
+    )
 
 
 async def get_conn(request: Request) -> AsyncIterator[AsyncConnection]:

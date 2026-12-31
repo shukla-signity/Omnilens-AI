@@ -6,16 +6,20 @@ Events we send:  sources -> token (many) -> done     or     ... -> error
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.types import Receive, Send
+from starlette.types import Scope as ASGIScope
 
 from omnilens_api import conversations as chats
 from omnilens_api import memory as mem
@@ -58,6 +62,26 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
+class _SettlingStream(StreamingResponse):
+    """A stream that always runs `settle` when it ends, however it ends.
+
+    A closed tab cancels the response, sometimes without ever closing the generator, so a
+    `finally` inside the generator is not enough. The shield lets the database write finish
+    although the request itself is being cancelled.
+    """
+
+    def __init__(self, *args, settle, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._settle = settle
+
+    async def __call__(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._settle()
+
+
 @router.post("/ask")
 async def ask(
     body: AskIn,
@@ -76,6 +100,28 @@ async def ask(
     memory = mem.Memory()
     search_query = body.question  # what gets embedded and keyword-matched
     condense_ms: float | None = None
+    question_id: int | None = None
+    answer_id: int | None = None  # the pending row this request must settle
+    parts: list[str] = []
+    sources: list[dict] = []
+    settled = False
+
+    async def finish(status: str, content: str) -> None:
+        """Record how the answer ended. Only the first call counts.
+
+        Uses its own connection: the request's one is back in the pool by now."""
+        nonlocal settled
+        if answer_id is None or settled:
+            return
+        async with request.app.state.engine.begin() as c:
+            await chats.finish_answer(c, answer_id, status, content, sources)
+        settled = True
+
+    async def settle() -> None:
+        """For every ending that did not already record one: error, closed tab, crash."""
+        with contextlib.suppress(Exception):  # the database may be what failed
+            await finish("partial" if parts else "failed", "".join(parts))
+
     if cid is None:
         # "Everything" means everything of MINE: the scope is never left open (ADR 0037).
         if body.document_id is None:
@@ -91,61 +137,68 @@ async def ask(
             raise HTTPException(404, "No such conversation")
         # The workspace rule: only this chat's documents. An empty chat searches nothing.
         scope = await chats.document_ids(conn, cid)
-        # Memory is read BEFORE this question is saved, so it holds only earlier turns.
-        memory = await mem.load(conn, cid, window)
-        if scope and not memory.empty:  # turn 1, or an empty chat: no rewrite, no LLM call
-            search_query = await mem.condense(llm, memory, body.question)
-            condense_ms = _ms(started)
-        await chats.add_message(conn, cid, "user", body.question, condensed_query=search_query)
+        turn = await chats.claim_turn(conn, cid, body.question)
+        if turn is None:
+            raise HTTPException(409, "Still answering the last question in this chat")
+        question_id, answer_id = turn
         await chats.name_if_new(conn, cid, body.question)
         await conn.commit()  # the question is saved even if the LLM call fails later
 
     # Retrieval happens BEFORE the stream starts. If it fails, the client gets a normal
-    # HTTP error instead of a half-open event stream, and the DB connection is released
-    # as soon as we have the chunks (the LLM call can take many seconds).
-    vector = await asyncio.to_thread(embedder.embed_query, search_query)
-    hits = await retrieve(
-        conn,
-        search_query,
-        vector,
-        k=body.k,
-        document_id=scope,
-        mode=body.mode,
-        reranker=reranker,
-        expand=body.expand,
-    )
+    # HTTP error instead of a half-open event stream.
+    try:
+        if cid is not None:
+            memory = await mem.load(conn, cid, window)  # the pending turn is not in it
+            if scope and not memory.empty:  # turn 1, or an empty chat: no rewrite, no LLM call
+                search_query = await mem.condense(llm, memory, body.question)
+                condense_ms = _ms(started)
+            await chats.set_condensed_query(conn, question_id, search_query)
+            await conn.commit()
+        vector = await asyncio.to_thread(embedder.embed_query, search_query)
+        hits = await retrieve(
+            conn,
+            search_query,
+            vector,
+            k=body.k,
+            document_id=scope,
+            mode=body.mode,
+            reranker=reranker,
+            expand=body.expand,
+        )
+        # Give the connection back now. FastAPI would only do it after the whole stream, and a
+        # few slow answers would then use up the pool.
+        await conn.close()
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await conn.close()
+            await settle()
+        raise
     retrieve_ms = _ms(started)
 
-    sources = [
-        {
-            "n": i,
-            "chunk_id": h.chunk_id,
-            "document_id": h.document_id,
-            "filename": h.filename,
-            "page_number": h.page_number,
-            "distance": round(h.distance, 4),
-            "content": h.content,
-            # The viewer uses these to open the page and outline the exact region.
-            "kind": h.kind,
-            "bbox": h.bbox,
-            "start_s": h.start_s,
-            "end_s": h.end_s,
-            "segments": h.segments,
-            "rerank_score": h.rerank_score,
-            "parent_id": h.parent_id,
-            "matched_start_s": h.matched_start_s,
-            "matched_end_s": h.matched_end_s,
-        }
-        for i, h in enumerate(hits, start=1)
-    ]
-
-    async def save_answer(answer: str) -> int | None:
-        """Store the answer with a snapshot of its sources. Runs after the stream, so it
-        uses its own connection: the request's one may already be back in the pool."""
-        if cid is None:
-            return None
-        async with request.app.state.engine.begin() as c:
-            return await chats.add_message(c, cid, "assistant", answer, sources=sources)
+    sources.extend(
+        [
+            {
+                "n": i,
+                "chunk_id": h.chunk_id,
+                "document_id": h.document_id,
+                "filename": h.filename,
+                "page_number": h.page_number,
+                "distance": round(h.distance, 4),
+                "content": h.content,
+                # The viewer uses these to open the page and outline the exact region.
+                "kind": h.kind,
+                "bbox": h.bbox,
+                "start_s": h.start_s,
+                "end_s": h.end_s,
+                "segments": h.segments,
+                "rerank_score": h.rerank_score,
+                "parent_id": h.parent_id,
+                "matched_start_s": h.matched_start_s,
+                "matched_end_s": h.matched_end_s,
+            }
+            for i, h in enumerate(hits, start=1)
+        ]
+    )
 
     async def events() -> AsyncIterator[str]:
         yield _event("sources", {"sources": sources})
@@ -153,11 +206,11 @@ async def ask(
             # Nothing to ground on: answer without spending an LLM call (free-tier quota).
             canned = EMPTY_CHAT_ANSWER if cid is not None and scope == [] else NO_DOCUMENTS_ANSWER
             yield _event("token", {"text": canned})
-            message_id = await save_answer(canned)
+            await finish("complete", canned)
             yield _event(
                 "done",
                 {
-                    "message_id": message_id,
+                    "message_id": answer_id,
                     "cited_pages": [],
                     "invalid_citations": [],
                     "cited_times": [],
@@ -173,7 +226,6 @@ async def ask(
             )
             return
 
-        parts: list[str] = []
         ttft_ms: float | None = None
         try:
             async for text in llm.stream(
@@ -191,17 +243,18 @@ async def ask(
                 message = "The language model was not found: check GEMINI_MODEL in .env."
             else:
                 message = f"The language model call failed ({type(exc).__name__})."
+            await settle()  # before telling the client, so a reload already sees it
             yield _event("error", {"message": message})
             return
 
         answer_text = "".join(parts)
         cited, invalid = check_citations(answer_text, hits)
         times, invalid_times = check_time_citations(answer_text, hits)
-        message_id = await save_answer(answer_text)
+        await finish("complete", answer_text)
         yield _event(
             "done",
             {
-                "message_id": message_id,
+                "message_id": answer_id,
                 "cited_pages": cited,
                 "invalid_citations": invalid,
                 "cited_times": times,  # seconds into the video
@@ -216,8 +269,9 @@ async def ask(
             },
         )
 
-    return StreamingResponse(
+    return _SettlingStream(
         events(),
+        settle=settle,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

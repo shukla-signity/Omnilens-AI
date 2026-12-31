@@ -1,7 +1,16 @@
 # Progress
 
 **Current phase:** accounts (branch `phase-9/auth`, brought forward from P9), then deployment. P1 to P3.5 are merged into `main`. P3's remaining eval work and P3.5's multi-turn evals are still deferred.
-**Last updated:** 2026-12-27
+**Last updated:** 2026-12-28
+
+## Hardening (in progress, branch `phase-9/hardening` on top of `phase-9/ingest-memory`; notes in `docs/learning/hardening.md`)
+From the 2026-12-28 audit. Order: A (bugs), B (infra), D (web), C (optimisation), E1 (P4 LLMOps).
+- [x] A1-A5, A11 (connection held during streams, concurrent questions, unsaved failed answers, old versions searched, unstorable characters, forged sources); migration 0012, ADR 0040
+- [x] Committed (not pushed)
+- [ ] Apply to the local stack (rebuild all images, recreate `db`; migrations 0012-0013; back up first)
+- [x] B1, B3, B6, B9 (Dockerfile cache, logs and Postgres limits, nginx gzip/headers/limits, job indexes and purge; migration 0013). Checked on a separate test stack, not yet on the local one
+- [ ] From B6, left out: unprivileged nginx image; real client IP behind a proxy (with the deploy work)
+- [ ] A6-A10, A12, B5; then B2, B4, B7, B8, D, C, P4. B10 goes with the deploy work
 
 ## Accounts (in progress, ADR 0037; notes in `docs/learning/auth.md`)
 - [x] Sign up (invite code), login, logout; owner on documents and chats; web login pages; nginx rate limit

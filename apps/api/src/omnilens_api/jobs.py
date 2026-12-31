@@ -208,6 +208,19 @@ async def fail(
     return "failed" if final else "queued"
 
 
+async def purge_done(conn: AsyncConnection, keep_days: int = 7) -> int:
+    """Delete finished jobs after a week. Failed ones stay: they say what went wrong."""
+    result = await conn.execute(
+        text(
+            "DELETE FROM jobs WHERE status = 'done'"
+            " AND updated_at < now() - make_interval(days => :days)"
+        ),
+        {"days": keep_days},
+    )
+    await conn.commit()
+    return result.rowcount
+
+
 async def requeue_stuck(conn: AsyncConnection, timeout_s: float) -> int:
     """Rescue jobs whose worker died (killed container, power cut) while they were running.
 

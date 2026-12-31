@@ -46,6 +46,8 @@ export type UploadResult = DocumentInfo & { already_uploaded: boolean }
 
 // FastAPI errors look like {"detail": "text"} (or a list for 422 validation errors).
 async function errorMessage(resp: Response): Promise<string> {
+  // nginx's rate limit answers with an HTML page, not our JSON.
+  if (resp.status === 429) return 'Too many requests. Wait a moment and try again.'
   try {
     const body = (await resp.json()) as { detail?: unknown }
     if (typeof body.detail === 'string') return body.detail

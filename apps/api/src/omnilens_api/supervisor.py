@@ -99,6 +99,7 @@ async def supervise(engine: AsyncEngine, kinds: list[str], stop: asyncio.Event) 
             async with engine.connect() as conn:
                 if loop.time() >= next_stuck_check:
                     await jobs.requeue_stuck(conn, LEASE_TIMEOUT_S)
+                    await jobs.purge_done(conn)
                     next_stuck_check = loop.time() + STUCK_CHECK_S
                 work = await jobs.waiting(conn, kinds)
             if work:

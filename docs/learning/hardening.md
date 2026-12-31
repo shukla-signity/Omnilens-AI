@@ -33,3 +33,20 @@ Plan items A1-A5 and A11. Tests are in `apps/api/tests/test_hardening.py`.
    are still text the model reads; defences are layered and must be measured.
 5. **Why is a database `DataError` not worth retrying?** The same input gives the same refusal,
    and here each retry re-ran minutes of PDF parsing.
+
+## Infra batch (B1, B3, B6, B9)
+| Problem | Fix | How it was checked |
+|---|---|---|
+| Any code edit reinstalled every dependency | Copy `pyproject.toml` + `uv.lock`, install, then copy the code | After a one-line edit the dependency layers were `CACHED` |
+| Logs grew without limit; Postgres had defaults and no memory limit | 3 x 10 MB log files; `shared_buffers`, `maintenance_work_mem`, `shm_size`, `mem_limit` | `docker inspect` and `SHOW` |
+| nginx: no compression, no security headers, `/ask` and uploads unlimited | gzip, CSP and friends, `limit_req` on POSTs only | curl; headless Chrome with the PDF viewer (no CSP violations) |
+| Job queries without an index; finished jobs kept forever | Two partial indexes; delete `done` jobs after 7 days | Test + `pg_indexes` |
+
+Main bundle on the test stack: 269 KB plain, 97 KB gzipped (one `curl` of one build).
+
+Words worth knowing:
+- **Layer cache:** each Dockerfile line makes a layer; a changed line rebuilds it and all after it.
+- **`shm_size`:** size of `/dev/shm`, memory that processes share. Parallel index builds use it.
+- **Content-Security-Policy:** a header telling the browser where code and data may come from, so
+  an injected script from elsewhere does not run.
+- **Partial index:** an index over only the rows matching a `WHERE`, so it stays tiny.

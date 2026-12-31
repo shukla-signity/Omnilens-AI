@@ -254,3 +254,23 @@ def test_a_hostile_filename_or_text_cannot_add_a_source():
     assert len(re.findall(r"<source\b", prompt)) == 1
     assert len(re.findall(r"</source>", prompt)) == 1
     assert len(re.findall(r"</conversation>", prompt)) == 1
+
+
+# B9: finished jobs do not pile up.
+def test_only_old_finished_jobs_are_purged(client, db):
+    from omnilens_api import jobs
+
+    db.execute(
+        "INSERT INTO jobs (kind, payload, status, updated_at) VALUES "
+        "('old-done', '{}', 'done', now() - interval '8 days'), "
+        "('new-done', '{}', 'done', now()), "
+        "('old-failed', '{}', 'failed', now() - interval '8 days')"
+    )
+
+    async def purge():
+        async with client.app.state.engine.connect() as conn:
+            return await jobs.purge_done(conn)
+
+    assert client.portal.call(purge) == 1
+    kinds = [r[0] for r in db.execute("SELECT kind FROM jobs ORDER BY id")]
+    assert kinds == ["new-done", "old-failed"]
